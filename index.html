@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Indoor Floor Plan & Navigation</title>
+
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+    <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+    <div id="sidebarBackdrop"></div>
+
+    <!-- Collapsible Left Sidebar -->
+    <aside id="sidebar" aria-label="Map Controls">
+        <!-- 1. Header & Floor Switcher -->
+        <div class="sidebar-header">
+            <div class="sidebar-brand-row">
+                <div class="brand-container">
+                    <div class="brand-icon">
+                        <svg viewBox="0 0 24 24"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"></polygon><line x1="9" y1="3" x2="9" y2="18"></line><line x1="15" y1="6" x2="15" y2="21"></line></svg>
+                    </div>
+                    <div class="brand-text">
+                        <h1>Al-Farabi Indoor Map</h1>
+                        <p><span class="pulsing-dot"></span><span id="statusText">Connecting…</span></p>
+                    </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    <button class="btn-ghost btn-icon-sm" id="themeToggleBtn" title="Switch to Light Mode" aria-label="Toggle Light/Dark Theme">
+                        <svg class="theme-icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+                        <svg class="theme-icon-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+                    </button>
+                    <button class="btn-ghost btn-icon-sm" id="sidebarCollapseBtn" title="Collapse sidebar">
+                        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                    </button>
+                </div>
+            </div>
+            <div class="floor-toolbar">
+                <div class="floor-switch" role="tablist" aria-label="Floor selector">
+                    <button class="floor-btn active" id="floorBtn1" data-floor="1">Floor 1</button>
+                    <button class="floor-btn" id="floorBtn2" data-floor="2">Floor 2</button>
+                </div>
+                <button class="btn-ghost btn-icon-sm" id="fitBoundsBtn" title="Fit map to floor">
+                    <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Scrollable Middle Controls -->
+        <div class="sidebar-scroll">
+            <!-- 2. Room & Lecturer Search -->
+            <section class="sidebar-section">
+                <div class="section-label"><span>Room &amp; Lecturer Search</span></div>
+                <div class="search-box" id="searchBox">
+                    <div class="search-input-wrap">
+                        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                        <input type="text" id="searchInput" placeholder="Search lecturer name or room code…" autocomplete="off">
+                        <button type="button" class="search-clear" id="searchClear" title="Clear search">✕</button>
+                    </div>
+                    <div class="search-results" id="searchResults" role="listbox"></div>
+                </div>
+            </section>
+
+            <div class="sidebar-divider"></div>
+
+            <!-- 3. Pathfinding / Navigation -->
+            <section class="sidebar-section">
+                <div class="section-label"><span>Navigation</span></div>
+                <div class="route-inputs-wrapper">
+                    <div class="route-connector-line"></div>
+                    <div class="input-group">
+                        <div class="point-dot start"></div>
+                        <div class="input-content">
+                            <span class="input-label">Start Point</span>
+                            <select id="startSelect" class="custom-select"></select>
+                        </div>
+                    </div>
+                    <div class="swap-row">
+                        <button class="btn-swap" id="swapLocationsBtn" title="Swap Start and Destination">
+                            <svg viewBox="0 0 24 24"><line x1="7" y1="17" x2="17" y2="17"></line><polyline points="13 21 17 17 13 13"></polyline><line x1="17" y1="7" x2="7" y2="7"></line><polyline points="11 3 7 7 11 11"></polyline></svg>
+                        </button>
+                    </div>
+                    <div class="input-group">
+                        <div class="point-dot end"></div>
+                        <div class="input-content">
+                            <span class="input-label">Destination Point</span>
+                            <select id="endSelect" class="custom-select"></select>
+                        </div>
+                    </div>
+                </div>
+                <div class="planner-actions">
+                    <button class="btn-primary" id="findPathBtn">
+                        <svg viewBox="0 0 24 24"><polygon points="3 11 22 2 13 21 11 13 3 11"></polygon></svg>
+                        <span>Find Path</span>
+                    </button>
+                    <button class="btn-icon-clear" id="clearPathBtn" title="Clear Path">
+                        <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                    </button>
+                </div>
+                <div class="route-result-card" id="routeResultCard">
+                    <div class="result-header"><span class="result-badge">Optimal Path Computed</span></div>
+                    <div class="metrics-grid">
+                        <div class="metric-box"><div class="metric-label">Distance</div><div class="metric-value" id="resultDistance">0</div></div>
+                        <div class="metric-box"><div class="metric-label">Waypoints</div><div class="metric-value" id="resultWaypoints">0</div></div>
+                    </div>
+                    <div class="route-path-summary">From <strong id="summaryStart"></strong> to <strong id="summaryEnd"></strong></div>
+                </div>
+                <div class="interactive-hint">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                    <span id="hintText">Click any point on the map to inspect it or set it as origin/destination.</span>
+                </div>
+            </section>
+
+            <div class="sidebar-divider"></div>
+
+            <!-- 4. Student Issue Reporting -->
+            <section class="sidebar-section">
+                <div class="section-label"><span>Feedback</span></div>
+                <button class="btn-ghost btn-report" id="reportBtn" style="width:100%;padding:10px 14px;" title="Report an issue">
+                    <svg viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>
+                    <span>Report an Issue</span>
+                </button>
+            </section>
+        </div>
+
+        <!-- 5. Admin Controls (Pinned at Bottom) -->
+        <div class="sidebar-footer">
+            <div class="admin-user-row">
+                <span class="admin-email" id="adminEmail">admin</span>
+                <span class="admin-badge" id="adminBadge">Edit Mode</span>
+            </div>
+            <div class="admin-btn-row">
+                <button class="btn-ghost" id="reportsBtn" title="View reports">
+                    <svg viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></svg>
+                    <span class="lbl">View Reports</span>
+                    <span class="count-badge zero" id="pendingBadge">0</span>
+                </button>
+                <button class="btn-ghost" id="authBtn">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                    <span id="authBtnText">Admin Login</span>
+                </button>
+            </div>
+        </div>
+    </aside>
+
+    <!-- Map Viewport -->
+    <main id="map-container">
+        <button id="sidebarToggle" title="Toggle sidebar">
+            <svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+            <span>Menu</span>
+        </button>
+        <div id="map"></div>
+        <div id="loading"><div class="spinner"></div></div>
+
+        <aside class="floating-legend" id="legendCard">
+            <div class="legend-header"><span>Layers &amp; Legend</span></div>
+            <div class="legend-list">
+                <div class="legend-item">
+                    <div class="legend-swatch-group"><div class="swatch-blue"></div><span>Corridors</span></div>
+                    <label class="legend-toggle-switch"><input type="checkbox" id="toggleCorridors" checked><span class="switch-slider"></span></label>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch-group"><div class="pt pt-entrance legend-pt"></div><span>Entrance</span></div>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch-group"><div class="pt pt-stair legend-pt"></div><span>Stairs</span></div>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch-group"><div class="pt pt-room legend-pt"></div><span>Rooms / Lecturers</span></div>
+                    <label class="legend-toggle-switch" title="Show/hide all points"><input type="checkbox" id="togglePoints" checked><span class="switch-slider"></span></label>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch-group"><div class="swatch-route"></div><span>Active Path</span></div>
+                </div>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Login Modal -->
+    <div class="modal-backdrop" id="loginModal">
+        <form class="modal" id="loginForm">
+            <h3>Admin Login</h3>
+            <p class="sub">Sign in to unlock Edit Mode.</p>
+            <div class="field"><label for="loginEmail">Email</label><input type="email" id="loginEmail" required autocomplete="username"></div>
+            <div class="field"><label for="loginPassword">Password</label><input type="password" id="loginPassword" required autocomplete="current-password"></div>
+            <div class="modal-actions">
+                <button type="button" class="btn-ghost" id="loginCancel">Cancel</button>
+                <button type="submit" class="btn-primary" id="loginSubmit">Sign In</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Edit Modal -->
+    <div class="modal-backdrop" id="editModal">
+        <form class="modal" id="editForm">
+            <h3>Edit Point</h3>
+            <p class="sub" id="editSub">ID</p>
+            <div class="field"><label for="editName">Name</label><input id="editName"></div>
+            <div class="field"><label for="editRoomCode">Room Code</label><input id="editRoomCode"></div>
+            <div class="field"><label for="editLectPos">Lecturer Position</label><input id="editLectPos"></div>
+            <div class="field"><label for="editLectFac">Lecturer Faculty</label><input id="editLectFac"></div>
+            <div class="modal-actions">
+                <button type="button" class="btn-ghost" id="editClear">Clear Fields</button>
+                <button type="button" class="btn-ghost" id="editCancel">Cancel</button>
+                <button type="submit" class="btn-primary" id="editSave">Save</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Report Issue Modal (public) -->
+    <div class="modal-backdrop" id="reportModal">
+        <form class="modal" id="reportForm">
+            <h3>Report an Issue</h3>
+            <p class="sub">Spotted something wrong? Let the admins know — no login needed.</p>
+            <div class="field">
+                <label for="reportEmail">Your Email</label>
+                <input type="email" id="reportEmail" required maxlength="254" autocomplete="email" placeholder="student@student.uitm.edu.my">
+            </div>
+            <div class="field">
+                <label for="reportPoint">Room / Point (optional)</label>
+                <select id="reportPoint"><option value="">— General / not room-specific —</option></select>
+            </div>
+            <div class="field">
+                <label for="reportType">Issue Type</label>
+                <select id="reportType" required>
+                    <option value="" disabled selected>Select issue type…</option>
+                    <option>Wrong Lecturer</option>
+                    <option>Empty / Vacant Room</option>
+                    <option>Wrong Room Code</option>
+                    <option>Website / Map Bug</option>
+                    <option>Other</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="reportDesc">Description</label>
+                <textarea id="reportDesc" required maxlength="1000" placeholder="Write your report "></textarea>
+                <span class="char-count" id="reportCount">0 / 1000</span>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn-ghost" id="reportCancel">Cancel</button>
+                <button type="submit" class="btn-primary" id="reportSubmit">Submit Report</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Admin Reports Drawer -->
+    <aside class="drawer" id="reportsDrawer" aria-label="Reports inbox">
+        <div class="drawer-head">
+            <h3>📥 Reports Inbox</h3>
+            <div style="display:flex;gap:8px">
+                <button class="btn-ghost" id="reportsRefresh" title="Refresh">↻</button>
+                <button class="btn-ghost" id="reportsClose" title="Close">✕</button>
+            </div>
+        </div>
+        <div class="drawer-tabs">
+            <button class="tab-btn active" data-filter="Pending">Pending</button>
+            <button class="tab-btn" data-filter="Resolved">Resolved</button>
+            <button class="tab-btn" data-filter="All">All</button>
+        </div>
+        <div class="drawer-body" id="reportsList"></div>
+    </aside>
+
+    <div id="toast-container"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="./app.js"></script>
+</body>
+</html>
