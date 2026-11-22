@@ -159,12 +159,14 @@
         <div id="map"></div>
         <div id="loading"><div class="spinner"></div></div>
 
-        <aside class="floating-legend" id="legendCard">
-            <div class="legend-header"><span>Layers &amp; Legend</span></div>
+        <aside class="floating-legend" id="legendCard" aria-label="Map Legend">
+            <button type="button" class="legend-header" id="legendToggleBtn" aria-expanded="true">
+                <span>Map Legend</span>
+                <svg class="legend-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
             <div class="legend-list">
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="swatch-blue"></div><span>Corridors</span></div>
-                    <label class="legend-toggle-switch"><input type="checkbox" id="toggleCorridors" checked><span class="switch-slider"></span></label>
                 </div>
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="pt pt-entrance legend-pt"></div><span>Entrance</span></div>
@@ -174,7 +176,6 @@
                 </div>
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="pt pt-room legend-pt"></div><span>Rooms / Lecturers</span></div>
-                    <label class="legend-toggle-switch" title="Show/hide all points"><input type="checkbox" id="togglePoints" checked><span class="switch-slider"></span></label>
                 </div>
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="swatch-route"></div><span>Active Path</span></div>

@@ -6,6 +6,17 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 // ─── Map ───
 const map = L.map('map', { crs: L.CRS.Simple, center: [0, 0], zoom: 0, minZoom: -5, maxZoom: 6, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomControl: false, attributionControl: false });
 map.createPane('framePane').style.zIndex = 250;   // below corridors (overlayPane = 400)
+
+// Mount read-only Legend in top-right BEFORE Zoom so Zoom stacks directly below it
+const LegendControl = L.Control.extend({
+    onAdd() {
+        const el = document.getElementById('legendCard');
+        L.DomEvent.disableClickPropagation(el);
+        L.DomEvent.disableScrollPropagation(el);
+        return el;
+    }
+});
+new LegendControl({ position: 'topright' }).addTo(map);
 L.control.zoom({ position: 'topright' }).addTo(map);
 
 let currentFloor = 1;
@@ -173,8 +184,7 @@ function renderCorridors(features) {
     corridorsLayer = L.geoJSON(features, {
         coordsToLatLng: c => toLatLng(c),
         style: corridorStyle()
-    });
-    if ($('toggleCorridors').checked) corridorsLayer.addTo(map);
+    }).addTo(map);
 }
 
 function popupHtml(p) {
@@ -220,7 +230,7 @@ function renderPoints(rows) {
         m.bindPopup(() => popupHtml(r), { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] });
         pointsLayer.addLayer(m);
     });
-    if ($('togglePoints').checked) pointsLayer.addTo(map);
+    pointsLayer.addTo(map);
 }
 
 function populateSelects() {
@@ -430,9 +440,21 @@ $('swapLocationsBtn').addEventListener('click', () => {
     if ($('startSelect').value && $('endSelect').value) calculatePath();
 });
 $('fitBoundsBtn').addEventListener('click', fitAll);
-$('toggleCorridors').addEventListener('change', e => corridorsLayer && (e.target.checked ? map.addLayer(corridorsLayer) : map.removeLayer(corridorsLayer)));
-$('togglePoints').addEventListener('change', e => pointsLayer && (e.target.checked ? map.addLayer(pointsLayer) : map.removeLayer(pointsLayer)));
 window.addEventListener('resize', () => map.invalidateSize());
+
+// Compact collapsible legend on narrow screens (< 640px)
+function syncLegendMobile() {
+    const card = $('legendCard'), btn = $('legendToggleBtn');
+    const narrow = window.innerWidth <= 640;
+    card.classList.toggle('legend-collapsed', narrow);
+    btn.setAttribute('aria-expanded', String(!narrow));
+}
+$('legendToggleBtn').addEventListener('click', () => {
+    if (window.innerWidth > 640) return;
+    const collapsed = $('legendCard').classList.toggle('legend-collapsed');
+    $('legendToggleBtn').setAttribute('aria-expanded', String(!collapsed));
+});
+syncLegendMobile();
 
 // ─── Student Issue Reports (public) ───
 let allPoints = [];
