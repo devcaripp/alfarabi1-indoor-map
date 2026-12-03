@@ -74,7 +74,7 @@
             <!-- 3. Pathfinding / Navigation -->
             <section class="sidebar-section">
                 <div class="section-label"><span>Navigation</span></div>
-                <div class="route-inputs-wrapper">
+                <div class="route-inputs-wrapper" id="routeInputsWrapper">
                     <div class="route-connector-line"></div>
                     <div class="input-group">
                         <div class="point-dot start"></div>
@@ -88,13 +88,17 @@
                             <svg viewBox="0 0 24 24"><line x1="7" y1="17" x2="17" y2="17"></line><polyline points="13 21 17 17 13 13"></polyline><line x1="17" y1="7" x2="7" y2="7"></line><polyline points="11 3 7 7 11 11"></polyline></svg>
                         </button>
                     </div>
+                    <div class="intermediate-stops-list" id="intermediateStopsList"></div>
                     <div class="input-group">
                         <div class="point-dot end"></div>
                         <div class="input-content">
-                            <span class="input-label">Destination Point</span>
+                            <span class="input-label" id="endLabel">Destination Point</span>
                             <select id="endSelect" class="custom-select"></select>
                         </div>
                     </div>
+                </div>
+                <div class="add-stop-row" id="addStopRow">
+                    <button type="button" class="btn-add-stop" id="addStopBtn">+ Add Stop</button>
                 </div>
                 <div class="planner-actions">
                     <button class="btn-primary" id="findPathBtn">
@@ -108,13 +112,16 @@
                 <div class="route-result-card" id="routeResultCard">
                     <div class="result-header"><span class="result-badge" id="resultBadge">Optimal Path Computed</span></div>
                     <div class="metrics-grid">
-                        <div class="metric-box"><div class="metric-label">Distance</div><div class="metric-value" id="resultDistance">0</div></div>
-                        <div class="metric-box"><div class="metric-label">Waypoints</div><div class="metric-value" id="resultWaypoints">0</div></div>
+                        <div class="metric-box"><div class="metric-label">Distance</div><div class="metric-value" id="resultDistance">~0 m</div></div>
+                        <div class="metric-box"><div class="metric-label">Est. Time</div><div class="metric-value" id="resultTime">&lt; 1 min</div></div>
                     </div>
-                    <div class="route-path-summary">From <strong id="summaryStart"></strong> to <strong id="summaryEnd"></strong></div>
+                    <ol class="route-legs-list" id="routeLegsList"></ol>
                     <div class="route-floor-cta" id="routeFloorCta" style="display:none;">
                         <div class="route-stair-note" id="routeStairNote"></div>
                         <button type="button" class="btn-primary btn-floor-continue" id="continueFloorBtn"></button>
+                    </div>
+                    <div class="route-step-actions">
+                        <button type="button" class="btn-primary btn-route-step" id="routeStepBtn"></button>
                     </div>
                 </div>
                 <div class="interactive-hint">
@@ -138,7 +145,10 @@
         <!-- 5. Staff / Admin Controls (Pinned at Bottom) -->
         <div class="sidebar-footer">
             <div class="admin-user-row">
-                <span class="admin-email" id="staffEmail">staff</span>
+                <div class="staff-identity">
+                    <span class="lec-avatar lec-avatar-xs" id="staffAvatar" style="display:none;"></span>
+                    <span class="admin-email" id="staffEmail">staff</span>
+                </div>
                 <span class="admin-badge" id="roleBadge">Admin</span>
             </div>
             <div class="admin-btn-row">
@@ -179,16 +189,19 @@
             </button>
             <div class="legend-list">
                 <div class="legend-item">
-                    <div class="legend-swatch-group"><div class="swatch-blue"></div><span>Corridors</span></div>
+                    <div class="legend-swatch-group"><div class="swatch-corridor"></div><span>Corridors</span></div>
                 </div>
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="pt pt-entrance legend-pt"></div><span>Entrance</span></div>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-swatch-group"><div class="pt pt-stair legend-pt"></div><span>Stairs</span></div>
+                    <div class="legend-swatch-group"><div class="pt pt-stair legend-pt"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 19 9 19 9 14 14 14 14 9 19 9 19 5"></polyline></svg></div><span>Stairs</span></div>
                 </div>
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="pt pt-room legend-pt"></div><span>Rooms / Lecturers</span></div>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch-group"><div class="pt pt-admin legend-pt"></div><span>Admin / Meeting Room</span></div>
                 </div>
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="swatch-route"></div><span>Active Path</span></div>
@@ -199,11 +212,12 @@
 
     <!-- Login Modal -->
     <div class="modal-backdrop" id="loginModal">
-        <form class="modal" id="loginForm">
+        <form class="modal" id="loginForm" novalidate>
             <h3>Staff / Admin Login</h3>
             <p class="sub">Sign in with your lecturer or admin account.</p>
             <div class="field"><label for="loginEmail">Email</label><input type="email" id="loginEmail" required autocomplete="username"></div>
             <div class="field"><label for="loginPassword">Password</label><input type="password" id="loginPassword" required autocomplete="current-password"></div>
+            <div class="login-error-alert" id="loginErrorMsg" role="alert" aria-live="assertive"></div>
             <div class="modal-actions">
                 <button type="button" class="btn-ghost" id="loginCancel">Cancel</button>
                 <button type="submit" class="btn-primary" id="loginSubmit">Sign In</button>
@@ -266,9 +280,21 @@
 
     <!-- Lecturer Status Modal -->
     <div class="modal-backdrop" id="lecturerModal">
-        <form class="modal" id="lecturerForm">
-            <h3>Lecturer Status Panel</h3>
+        <form class="modal modal-lec" id="lecturerForm">
+            <h3 id="lecModalTitle">Lecturer Status Panel</h3>
             <p class="sub" id="lecRoomLabel">Assigned Room</p>
+            <div class="lec-photo-header">
+                <div class="lec-avatar lec-avatar-lg" id="lecAvatarPreview"></div>
+                <div class="lec-photo-meta">
+                    <div class="lec-photo-actions">
+                        <input type="file" id="lecPhotoInput" accept="image/png, image/jpeg, image/webp" hidden>
+                        <button type="button" class="btn-ghost lec-photo-btn" id="lecUploadPhotoBtn">Upload Photo</button>
+                        <button type="button" class="btn-ghost btn-report lec-photo-remove" id="lecRemovePhotoBtn" style="display:none;">Remove</button>
+                    </div>
+                    <p class="lec-photo-hint">PNG, JPG or WEBP · max 2MB</p>
+                    <p class="lec-photo-err" id="lecPhotoError" role="alert"></p>
+                </div>
+            </div>
             <div class="field">
                 <label>Availability Status</label>
                 <div class="status-picker" id="lecStatusPicker" role="radiogroup" aria-label="Availability Status">
@@ -293,6 +319,42 @@
                 <button type="button" class="btn-ghost btn-report" id="lecReportBtn" title="Report an issue for your room">⚠️ Report Room Issue</button>
                 <button type="button" class="btn-ghost" id="lecCancel">Close</button>
                 <button type="submit" class="btn-primary" id="lecSave">Save Status</button>
+            </div>
+            <div class="lec-security-trigger">
+                <button type="button" class="btn-ghost lec-pw-open-btn" id="openChangePwBtn">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                    <span>Change Password</span>
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Lecturer Change Password Modal -->
+    <div class="modal-backdrop" id="changePasswordModal">
+        <form class="modal modal-pw" id="changePasswordForm" novalidate>
+            <div class="modal-head">
+                <div>
+                    <h3>Change Password</h3>
+                    <p class="sub" style="margin-bottom:0;">Verify your current password to set a new one.</p>
+                </div>
+                <button type="button" class="btn-ghost btn-icon-sm" id="changePwClose" title="Close">✕</button>
+            </div>
+            <div class="lec-pw-msg" id="changePasswordFeedback" role="alert" aria-live="polite"></div>
+            <div class="field">
+                <label for="lecCurrentPassword">Current Password</label>
+                <input id="lecCurrentPassword" type="password" required autocomplete="current-password" placeholder="Enter current password">
+            </div>
+            <div class="field">
+                <label for="lecNewPassword">New Password</label>
+                <input id="lecNewPassword" type="password" required minlength="6" maxlength="100" autocomplete="new-password" placeholder="Minimum 6 characters">
+            </div>
+            <div class="field">
+                <label for="lecConfirmPassword">Confirm New Password</label>
+                <input id="lecConfirmPassword" type="password" required minlength="6" maxlength="100" autocomplete="new-password" placeholder="Re-enter new password">
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn-ghost" id="changePwCancel">Cancel</button>
+                <button type="submit" class="btn-primary" id="changePwSubmit">Update Password</button>
             </div>
         </form>
     </div>
@@ -351,7 +413,7 @@
                         <input id="newLecEmail" type="email" required maxlength="160" placeholder="e.g. ahmad@uitm.edu.my">
                     </div>
                     <div class="field">
-                        <label for="newLecPassword">Temporary Password</label>
+                        <label for="newLecPassword">Initial Password</label>
                         <input id="newLecPassword" type="password" required minlength="6" maxlength="100" placeholder="Minimum 6 characters">
                     </div>
                     <div class="field">

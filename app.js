@@ -5,7 +5,21 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // ─── Map ───
 const map = L.map('map', { crs: L.CRS.Simple, center: [0, 0], zoom: 0, minZoom: -5, maxZoom: 6, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomControl: false, attributionControl: false });
-map.createPane('framePane').style.zIndex = 250;   // below corridors (overlayPane = 400)
+map.createPane('framePane').style.zIndex = 250;        // blueprint frame/grid
+map.createPane('doorwaySpursPane').style.zIndex = 405; // doorway spurs underneath rooms
+map.createPane('roomsPane').style.zIndex = 410;        // room markers above spurs
+map.createPane('corridorsPane').style.zIndex = 420;    // main corridor network above rooms
+map.createPane('landmarksPane').style.zIndex = 435;    // entrances & stairs above corridors
+map.createPane('statusDotsPane').style.zIndex = 440;   // lecturer availability dots on top
+map.createPane('activePathPane').style.zIndex = 450;   // active navigation path & pins on top
+
+function updateMarkerScale() {
+    const zMin = map.getMinZoom();
+    const zCur = map.getZoom();
+    const scale = Number.isFinite(zMin) ? Math.max(0.62, Math.min(1.05, 0.65 + (zCur - zMin) * 0.12)) : 1;
+    map.getContainer().style.setProperty('--pt-scale', scale.toFixed(2));
+}
+map.on('zoomend', updateMarkerScale);
 
 // Mount read-only Legend in top-right BEFORE Zoom so Zoom stacks directly below it
 const LegendControl = L.Control.extend({
@@ -30,10 +44,31 @@ let allPoints = [];           // all floors
 let allPointsById = {};       // db_id -> row (all floors)
 const floorCache = {};        // floor -> { points, corridorFeatures, graph }
 let corridorGraph = {};
-let corridorsLayer = null, pointsLayer = null;
-let routeLayer = null, startMarker = null, endMarker = null, stairMarker = null;
-let activeRoute = null;       // { isCrossFloor, start, end, startStair, endStair, totalDist, totalPoints, legs }
+let corridorsLayer = null, spursLayer = null, pointsLayer = null, statusDotsLayer = null;
+let routeLinesGroup = null, routePinsGroup = null;
+let activeRoute = null;       // { waypoints, legsList, polylinesByFloor, stairTransitions, totalRawDist, floorChanges, metrics }
+let hasSelectedStartPoint = false;
 let editingId = null;
+
+// Distance calibration & walking-time estimate constants
+const UNIT_TO_METERS = 0.04;
+const STAIR_PENALTY_METERS = 15;
+const WALK_SPEED_MPS = 1.2;
+const STAIR_PENALTY_SECONDS = 20;
+
+function formatRouteMetrics(rawUnits, floorChanges = 0) {
+    const changes = typeof floorChanges === 'boolean' ? (floorChanges ? 1 : 0) : Math.max(0, Number(floorChanges) || 0);
+    const totalMeters = Math.max(5, Math.round(rawUnits * UNIT_TO_METERS)) + (changes * STAIR_PENALTY_METERS);
+    const totalSec = (totalMeters / WALK_SPEED_MPS) + (changes * STAIR_PENALTY_SECONDS);
+    let timeText;
+    if (totalSec < 45) {
+        timeText = '< 1 min';
+    } else {
+        const mins = Math.max(1, Math.round(totalSec / 60));
+        timeText = `~${mins} ${mins === 1 ? 'min' : 'mins'}`;
+    }
+    return { totalMeters, distText: `~${totalMeters} m`, timeText };
+}
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -172,8 +207,8 @@ async function loadFloor(floor, { fit = true, force = false } = {}) {
     try {
         const data = await ensureFloorData(floor, force);
         corridorGraph = data.graph;
-        renderCorridors(data.corridorFeatures);
         renderPoints(data.points);
+        renderCorridors(data.corridorFeatures);
 
         $('statusText').textContent = 'Floor ' + floor + ' · ' + data.points.length + ' points';
         if (fit !== undefined) updateFrame(fit);
@@ -189,11 +224,9 @@ async function loadFloor(floor, { fit = true, force = false } = {}) {
 
 // ─── Theme & Dynamic Map Styles ───
 const isLight = () => document.body.classList.contains('light-mode');
-const corridorStyle = () => ({
-    color: '#007bff',
-    weight: 4,
-    opacity: 0.85
-});
+const corridorStyle = () => isLight()
+    ? { color: '#475569', weight: 4, opacity: 0.85 }
+    : { color: '#94a3b8', weight: 4, opacity: 0.65 };
 
 function applyTheme(theme, redraw = true) {
     const light = theme === 'light';
@@ -201,20 +234,50 @@ function applyTheme(theme, redraw = true) {
     $('themeToggleBtn').title = light ? 'Switch to Dark Mode' : 'Switch to Light Mode';
     localStorage.setItem('mapTheme', light ? 'light' : 'dark');
     if (redraw) {
+        if (spursLayer) spursLayer.setStyle(corridorStyle());
         if (corridorsLayer) corridorsLayer.setStyle(corridorStyle());
-        if (routeLayer) routeLayer.setStyle({ color: light ? '#10b981' : '#2ed573' });
+        if (routeLinesGroup) routeLinesGroup.setStyle({ color: light ? '#10b981' : '#2ed573' });
         if (paddedBounds) drawFrame();
     }
 }
 applyTheme(localStorage.getItem('mapTheme') || 'dark', false);
 $('themeToggleBtn').addEventListener('click', () => applyTheme(isLight() ? 'dark' : 'light', true));
 
+const SPUR_TOUCH_TOL = 2.0;
+
 function renderCorridors(features) {
+    if (spursLayer) map.removeLayer(spursLayer);
     if (corridorsLayer) map.removeLayer(corridorsLayer);
-    corridorsLayer = L.geoJSON(features, {
-        coordsToLatLng: c => toLatLng(c),
-        style: corridorStyle()
-    }).addTo(map);
+    spursLayer = L.featureGroup();
+    corridorsLayer = L.featureGroup();
+
+    const roomCoords = Object.values(pointsById)
+        .filter(p => p.latlng && (p.category === 'room' || p.category === 'admin'))
+        .map(p => p.latlng);
+    const touchesRoom = pt => roomCoords.some(rc => dist(pt, rc) < SPUR_TOUCH_TOL);
+    const baseStyle = corridorStyle();
+
+    const addSegments = pts => {
+        for (let i = 0; i < pts.length - 1; i++) {
+            const a = pts[i], b = pts[i + 1];
+            const isSpur = touchesRoom(a) || touchesRoom(b);
+            L.polyline([a, b], {
+                pane: isSpur ? 'doorwaySpursPane' : 'corridorsPane',
+                interactive: false,
+                ...baseStyle
+            }).addTo(isSpur ? spursLayer : corridorsLayer);
+        }
+    };
+
+    features.forEach(f => {
+        const g = f.geometry;
+        if (!g) return;
+        if (g.type === 'LineString') addSegments(g.coordinates.map(toLatLng));
+        else if (g.type === 'MultiLineString') g.coordinates.forEach(line => addSegments(line.map(toLatLng)));
+    });
+
+    spursLayer.addTo(map);
+    corridorsLayer.addTo(map);
 }
 
 // ─── Lecturer Profiles & Status Helpers ───
@@ -249,6 +312,28 @@ function timeAgo(iso) {
     return `Updated ${days} day${days === 1 ? '' : 's'} ago`;
 }
 
+const AVATAR_PLACEHOLDER_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>';
+
+function getInitials(name = '') {
+    const words = String(name || '').trim().replace(/^(dr\.?|prof\.?|ts\.?|ir\.?|en\.?|pn\.?|cik)\s+/i, '').split(/\s+/).filter(Boolean);
+    if (!words.length) return '';
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+}
+
+function avatarInnerHtml(photoUrl, name = '') {
+    const initials = getInitials(name);
+    const fallback = initials ? `<span class="lec-avatar-initials">${esc(initials)}</span>` : AVATAR_PLACEHOLDER_SVG;
+    return photoUrl
+        ? `<img src="${esc(photoUrl)}" alt="${esc(name || 'Lecturer photo')}" onerror="this.remove()">${fallback}`
+        : fallback;
+}
+
+function renderAvatarMarkup(photoUrl, name = '', sizeClass = '') {
+    const cls = `lec-avatar ${sizeClass}`.trim();
+    return `<span class="${cls}">${avatarInnerHtml(photoUrl, name)}</span>`;
+}
+
 async function loadLecturerProfiles() {
     try {
         const { data, error } = await sb.from('lecturer_profiles').select('*');
@@ -256,8 +341,11 @@ async function loadLecturerProfiles() {
         lecturersByRoomId = {};
         (data || []).forEach(lp => {
             if (lp.room_id != null) lecturersByRoomId[lp.room_id] = lp;
+            if (currentUser && lp.id === currentUser.id) lecturerProfile = lp;
         });
+        updateFooterAvatar();
         if (floorCache[currentFloor]) renderPoints(floorCache[currentFloor].points);
+        if ($('searchInput')?.value.trim()) renderSearch($('searchInput').value);
     } catch (err) {
         console.warn('lecturer_profiles load error:', err);
     }
@@ -268,13 +356,19 @@ function popupHtml(p) {
     const lp = lecturersByRoomId[p.db_id];
     const lecHtml = lp ? (() => {
         const st = normStatus(lp.status), sc = statusClass(st);
+        const lecName = lp.lecturer_name || labelOf(p);
         const showAssignedName = lp.lecturer_name && (!p.name || !p.name.toLowerCase().includes(lp.lecturer_name.toLowerCase()));
         return `<div class="popup-lec">
-            <div class="popup-lec-top">
-                <span class="lec-badge ${sc}"><span class="lec-dot ${sc}"></span>${esc(statusLabel(st))}</span>
-                <span class="lec-updated">${esc(timeAgo(lp.updated_at))}</span>
+            <div class="popup-lec-head">
+                ${renderAvatarMarkup(lp.photo_url, lecName, 'lec-avatar-md')}
+                <div class="popup-lec-head-meta">
+                    <div class="popup-lec-top">
+                        <span class="lec-badge ${sc}"><span class="lec-dot ${sc}"></span>${esc(statusLabel(st))}</span>
+                        <span class="lec-updated">${esc(timeAgo(lp.updated_at))}</span>
+                    </div>
+                    ${showAssignedName ? `<div class="lec-info"><strong>${esc(lp.lecturer_name)}</strong></div>` : ''}
+                </div>
             </div>
-            ${showAssignedName ? `<div class="lec-info"><strong>Lecturer:</strong> ${esc(lp.lecturer_name)}</div>` : ''}
             ${lp.status_note ? `<div class="lec-note">"${esc(lp.status_note)}"</div>` : ''}
             ${lp.consultation_hours ? `<div class="lec-info"><strong>Hours:</strong> ${esc(lp.consultation_hours)}</div>` : ''}
             ${lp.contact_info ? `<div class="lec-info"><strong>Contact:</strong> ${esc(lp.contact_info)}</div>` : ''}
@@ -295,33 +389,72 @@ function popupHtml(p) {
 }
 
 // ─── Marker categories ───
+const ADMIN_ROOM_CODE_RE = /^A1\s*0[1-9]$|^A1\s*1[0-9]$/i;
+const ADMIN_MEETING_ROOM_NAME = 'BILIK MESYUARAT HAL EHWAL AKADEMI';
+
+function isAdminRoom(point) {
+    if (!point) return false;
+    const code = String(point.room_code || '').trim();
+    const name = String(point.name || '').trim();
+    return ADMIN_ROOM_CODE_RE.test(code)
+        || ADMIN_ROOM_CODE_RE.test(name)
+        || code.toUpperCase().includes(ADMIN_MEETING_ROOM_NAME)
+        || name.toUpperCase().includes(ADMIN_MEETING_ROOM_NAME);
+}
+
 function categoryOf(p) {
     const n = (p.name || '').toLowerCase();
     if (n.includes('entrance')) return 'entrance';
     if (n.includes('stair')) return 'stair';
+    if (isAdminRoom(p)) return 'admin';
     return 'room';
 }
+
+const STAIR_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 19 9 19 9 14 14 14 14 9 19 9 19 5"></polyline></svg>';
+
 const ICONS = {
     entrance: L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-entrance"></div>', iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }),
-    stair:    L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-stair"></div>',    iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }),
+    stair:    L.divIcon({ className: 'pt-icon', html: `<div class="pt pt-stair">${STAIR_ICON_SVG}</div>`, iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -9] }),
+    admin:    L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-admin"></div>',    iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }),
     room:     L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-room"></div>',     iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] })
 };
-function iconForPoint(r) {
-    const lp = lecturersByRoomId[r.db_id];
-    if (!lp) return ICONS[r.category];
-    const sc = statusClass(lp.status);
-    return L.divIcon({
-        className: 'pt-icon',
-        html: `<div class="pt pt-${r.category}"><span class="pt-status-dot ${sc}"></span></div>`,
-        iconSize: [14, 14],
-        iconAnchor: [7, 7],
-        popupAnchor: [0, -8]
+
+function attachStartHereTooltip(marker, id) {
+    if (!marker || marker.getTooltip()) return;
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'entrance-start-pill';
+    pill.textContent = 'Start Here';
+    L.DomEvent.disableClickPropagation(pill);
+    pill.addEventListener('click', e => {
+        L.DomEvent.stop(e);
+        startFromEntrance(id);
+    });
+    marker.bindTooltip(pill, {
+        permanent: true,
+        interactive: true,
+        direction: 'top',
+        offset: [0, -10],
+        className: 'entrance-start-tooltip'
+    });
+}
+
+function syncEntranceStartPrompts() {
+    Object.values(pointsById).forEach(r => {
+        if (r.category !== 'entrance' || !r.marker) return;
+        if (hasSelectedStartPoint) {
+            if (r.marker.getTooltip()) r.marker.unbindTooltip();
+        } else {
+            attachStartHereTooltip(r.marker, r.db_id);
+        }
     });
 }
 
 function renderPoints(rows) {
     if (pointsLayer) map.removeLayer(pointsLayer);
+    if (statusDotsLayer) map.removeLayer(statusDotsLayer);
     pointsLayer = L.layerGroup();
+    statusDotsLayer = L.layerGroup();
     pointsById = {};
     rows.forEach(r => {
         const g = parseGeom(r.geometry);
@@ -329,12 +462,36 @@ function renderPoints(rows) {
         r.latlng = toLatLng(g.coordinates);
         pointsById[r.db_id] = r;
         r.category = categoryOf(r);
-        const m = L.marker(r.latlng, { icon: iconForPoint(r), riseOnHover: true, keyboard: false, title: labelOf(r) });
+        const pane = (r.category === 'entrance' || r.category === 'stair') ? 'landmarksPane' : 'roomsPane';
+        const m = L.marker(r.latlng, { pane, icon: ICONS[r.category], riseOnHover: true, keyboard: false, title: labelOf(r) });
         r.marker = m;
         m.bindPopup(() => popupHtml(r), { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] });
+
+        if (r.category === 'entrance' && !hasSelectedStartPoint) {
+            attachStartHereTooltip(m, r.db_id);
+        }
+
         pointsLayer.addLayer(m);
+
+        const lp = lecturersByRoomId[r.db_id];
+        if (lp) {
+            const sc = statusClass(lp.status);
+            const dotIcon = L.divIcon({
+                className: 'pt-status-icon',
+                html: `<div class="pt-status-dot ${sc}"></div>`,
+                iconSize: [9, 9],
+                iconAnchor: [-3, 11]
+            });
+            statusDotsLayer.addLayer(L.marker(r.latlng, {
+                pane: 'statusDotsPane',
+                icon: dotIcon,
+                interactive: false,
+                keyboard: false
+            }));
+        }
     });
     pointsLayer.addTo(map);
+    statusDotsLayer.addTo(map);
 }
 
 function optionText(p) {
@@ -342,20 +499,27 @@ function optionText(p) {
     return `[Floor ${p.floor}] ${detail}`;
 }
 
-function populateSelects() {
+function populatePointSelect(sel, placeholderText = 'Select point…') {
+    if (!sel) return;
     const list = allPoints.length ? allPoints : Object.values(pointsById);
-    ['startSelect', 'endSelect'].forEach((id, i) => {
-        const sel = $(id), prev = sel.value;
-        sel.innerHTML = `<option value="" disabled selected>${i ? 'Select destination…' : 'Select origin…'}</option>`;
-        [1, 2].forEach(f => {
-            const grp = document.createElement('optgroup');
-            grp.label = 'Floor ' + f;
-            list.filter(p => p.floor === f)
-                .sort((a, b) => optionText(a).localeCompare(optionText(b), undefined, { numeric: true }))
-                .forEach(p => grp.appendChild(new Option(optionText(p), p.db_id)));
-            if (grp.children.length) sel.appendChild(grp);
-        });
-        if (prev && (allPointsById[prev] || pointsById[prev])) sel.value = prev;
+    const prev = sel.value;
+    sel.innerHTML = `<option value="" disabled selected>${esc(placeholderText)}</option>`;
+    [1, 2].forEach(f => {
+        const grp = document.createElement('optgroup');
+        grp.label = 'Floor ' + f;
+        list.filter(p => p.floor === f)
+            .sort((a, b) => optionText(a).localeCompare(optionText(b), undefined, { numeric: true }))
+            .forEach(p => grp.appendChild(new Option(optionText(p), p.db_id)));
+        if (grp.children.length) sel.appendChild(grp);
+    });
+    if (prev && (allPointsById[prev] || pointsById[prev])) sel.value = prev;
+}
+
+function populateSelects() {
+    populatePointSelect($('startSelect'), 'Select origin…');
+    populatePointSelect($('endSelect'), 'Select destination…');
+    document.querySelectorAll('#intermediateStopsList .stop-select').forEach((sel, idx) => {
+        populatePointSelect(sel, `Select stop ${idx + 1}…`);
     });
 }
 
@@ -365,6 +529,7 @@ let frameLayer = null, buildingBounds = null, paddedBounds = null;
 
 function computeBuildingBounds() {
     const b = L.latLngBounds([]);
+    if (spursLayer) { const sbnd = spursLayer.getBounds(); if (sbnd.isValid()) b.extend(sbnd); }
     if (corridorsLayer) { const cb = corridorsLayer.getBounds(); if (cb.isValid()) b.extend(cb); }
     Object.values(pointsById).forEach(p => b.extend(p.latlng));
     return b.isValid() ? b : null;
@@ -414,6 +579,7 @@ function updateFrame(fit = true) {
     map.setMinZoom(zBase - 2.5);
     map.setMaxZoom(zBase + 5);
     if (fit) map.fitBounds(buildingBounds, { padding: [40, 40] });
+    updateMarkerScale();
 }
 
 function fitAll() {
@@ -422,9 +588,43 @@ function fitAll() {
 }
 
 // ─── Routing & Cross-Floor Stair Pairing ───
+function markStartSelected() {
+    hasSelectedStartPoint = true;
+    syncEntranceStartPrompts();
+}
+
+async function startFromEntrance(id) {
+    if (!allPoints.length) await loadAllPoints();
+    const p = allPointsById[id] || pointsById[id];
+    if (!p) return;
+
+    $('startSelect').value = id;
+    markStartSelected();
+    map.closePopup();
+
+    if (p.latlng) {
+        const ring = L.circleMarker(p.latlng, { pane: 'activePathPane', interactive: false, radius: 16, color: '#2ed573', weight: 3, fillColor: '#2ed573', fillOpacity: 0.2 }).addTo(map);
+        setTimeout(() => map.removeLayer(ring), 2200);
+    }
+
+    const destVal = $('endSelect').value;
+    if (destVal && String(destVal) !== String(id)) {
+        calculatePath();
+        return;
+    }
+
+    if (isMobile()) toggleSidebar(true);
+    setTimeout(() => {
+        $('endSelect').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        $('endSelect').focus();
+    }, 120);
+    showToast(`Start set to ${labelOf(p)} — select a destination!`, 'info');
+}
+
 window.setAsStart = id => {
     const p = allPointsById[id] || pointsById[id];
     $('startSelect').value = id;
+    markStartSelected();
     map.closePopup();
     if (p) showToast('Origin: ' + optionText(p), 'info');
 };
@@ -462,9 +662,70 @@ function pairStair(stairPt, targetFloor) {
     return null;
 }
 
+const MAX_INTERMEDIATE_STOPS = 2;
+
+function syncStopsUi() {
+    const listEl = $('intermediateStopsList');
+    const groups = Array.from(listEl.querySelectorAll('.stop-group'));
+    groups.forEach((grp, idx) => {
+        const num = idx + 1;
+        const dot = grp.querySelector('.stop-dot');
+        const lbl = grp.querySelector('.input-label');
+        const sel = grp.querySelector('.stop-select');
+        if (dot) dot.textContent = String(num);
+        if (lbl) lbl.textContent = `Stop ${num}`;
+        if (sel && !sel.value) {
+            const firstOpt = sel.querySelector('option[value=""]');
+            if (firstOpt) firstOpt.textContent = `Select stop ${num}…`;
+        }
+    });
+    const hasStops = groups.length > 0;
+    $('routeInputsWrapper').classList.toggle('has-stops', hasStops);
+    $('endLabel').textContent = hasStops ? 'Final Destination' : 'Destination Point';
+    const atLimit = groups.length >= MAX_INTERMEDIATE_STOPS;
+    $('addStopBtn').disabled = atLimit;
+    $('addStopRow').style.display = atLimit ? 'none' : 'flex';
+}
+
+function addIntermediateStop(initialVal = '') {
+    const listEl = $('intermediateStopsList');
+    const existing = listEl.querySelectorAll('.stop-group').length;
+    if (existing >= MAX_INTERMEDIATE_STOPS) return;
+
+    const num = existing + 1;
+    const grp = document.createElement('div');
+    grp.className = 'input-group stop-group';
+    grp.innerHTML = `
+        <div class="point-dot stop-dot">${num}</div>
+        <div class="input-content">
+            <span class="input-label">Stop ${num}</span>
+            <select class="custom-select stop-select" aria-label="Intermediate stop ${num}"></select>
+        </div>
+        <button type="button" class="stop-remove-btn" title="Remove stop" aria-label="Remove stop">✕</button>`;
+
+    const sel = grp.querySelector('.stop-select');
+    const removeBtn = grp.querySelector('.stop-remove-btn');
+    populatePointSelect(sel, `Select stop ${num}…`);
+    if (initialVal) sel.value = initialVal;
+
+    removeBtn.addEventListener('click', () => {
+        grp.remove();
+        syncStopsUi();
+    });
+
+    listEl.appendChild(grp);
+    syncStopsUi();
+    sel.focus();
+}
+
+function clearIntermediateStops() {
+    $('intermediateStopsList').innerHTML = '';
+    syncStopsUi();
+}
+
 function removeRouteLayers() {
-    [routeLayer, startMarker, endMarker, stairMarker].forEach(l => l && map.removeLayer(l));
-    routeLayer = startMarker = endMarker = stairMarker = null;
+    if (routeLinesGroup) { map.removeLayer(routeLinesGroup); routeLinesGroup = null; }
+    if (routePinsGroup) { map.removeLayer(routePinsGroup); routePinsGroup = null; }
 }
 
 function removeRoute() {
@@ -474,164 +735,280 @@ function removeRoute() {
     $('routeResultCard').style.display = 'none';
 }
 
+function makeCheckpointPin(latlng, label, pinClass, tooltipText) {
+    const width = label.length > 2 ? Math.max(36, label.length * 8 + 12) : 22;
+    const icon = L.divIcon({
+        className: 'cp-pin-icon',
+        html: `<div class="cp-pin ${pinClass}">${esc(label)}</div>`,
+        iconSize: [width, 22],
+        iconAnchor: [Math.round(width / 2), 11]
+    });
+    return L.marker(latlng, { pane: 'activePathPane', icon, keyboard: false })
+        .bindTooltip(esc(tooltipText), { direction: 'top', offset: [0, -10] });
+}
+
+function checkpointMeta(wpIdx, totalCount) {
+    if (wpIdx === 0) return { lbl: 'Start', cls: 'cp-start' };
+    if (wpIdx === totalCount - 1) return { lbl: 'End', cls: 'cp-end' };
+    return { lbl: String(wpIdx), cls: 'cp-stop' };
+}
+
+async function selectRouteLeg(legIdx, { openStairPopup = null } = {}) {
+    if (!activeRoute || !activeRoute.routeLegs[legIdx]) return;
+    activeRoute.activeLegIndex = legIdx;
+    const leg = activeRoute.routeLegs[legIdx];
+    const shouldOpenStair = openStairPopup ?? leg.isCrossFloor;
+    if (currentFloor !== leg.from.floor) {
+        await switchFloor(leg.from.floor, { fit: false, keepRoute: true });
+    }
+    renderActiveRouteLeg(leg.from.floor, { fitToRoute: true, openStairPopup: shouldOpenStair });
+}
+
 function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false } = {}) {
     removeRouteLayers();
     if (!activeRoute) return;
 
-    const { isCrossFloor, start, end, startStair, endStair, totalDist, totalPoints, legs } = activeRoute;
-    const leg = legs[floor];
+    const { waypoints, routeLegs, metrics } = activeRoute;
+    const activeIdx = Math.max(0, Math.min(activeRoute.activeLegIndex || 0, routeLegs.length - 1));
+    activeRoute.activeLegIndex = activeIdx;
+    const leg = routeLegs[activeIdx];
+    const segOnFloor = leg.floorSegments.find(fs => fs.floor === floor);
 
     $('routeResultCard').style.display = 'block';
-    $('resultBadge').textContent = isCrossFloor ? `Cross-Floor Route · Floor ${floor}` : 'Optimal Path Computed';
-    $('resultDistance').textContent = Math.round(totalDist) + ' units';
-    $('resultWaypoints').textContent = totalPoints + ' points';
-    $('summaryStart').textContent = optionText(start);
-    $('summaryEnd').textContent = optionText(end);
+    $('resultBadge').textContent = routeLegs.length > 1
+        ? `Leg ${activeIdx + 1} of ${routeLegs.length} · Floor ${floor}`
+        : (leg.isCrossFloor ? `Cross-Floor Route · Floor ${floor}` : 'Optimal Path Computed');
+    $('resultDistance').textContent = metrics.distText;
+    $('resultTime').textContent = metrics.timeText;
 
-    if (isCrossFloor) {
+    const legsEl = $('routeLegsList');
+    legsEl.innerHTML = '';
+    routeLegs.forEach((item, idx) => {
+        const li = document.createElement('li');
+        const floorInfo = item.isCrossFloor
+            ? `Floor ${item.from.floor} → Floor ${item.to.floor}`
+            : `Floor ${item.from.floor}`;
+        li.className = 'route-leg-item' + (idx === activeIdx ? ' is-active' : '');
+        li.title = `Show Leg ${item.index}`;
+        li.innerHTML = `<span class="route-leg-num">${item.index}.</span>
+            <span class="route-leg-text"><strong>${esc(labelOf(item.from))}</strong> → <strong>${esc(labelOf(item.to))}</strong><span class="route-leg-floor">(${esc(floorInfo)})</span></span>`;
+        li.addEventListener('click', () => selectRouteLeg(idx));
+        legsEl.appendChild(li);
+    });
+
+    if (leg.isCrossFloor) {
         $('routeFloorCta').style.display = 'flex';
-        if (floor === start.floor) {
-            $('routeStairNote').textContent = `🪜 Use ${labelOf(startStair)} → ${labelOf(endStair)}`;
-            $('continueFloorBtn').textContent = `Continue to Floor ${end.floor} →`;
-            $('continueFloorBtn').onclick = () => continueToFloor(end.floor);
+        if (floor === leg.from.floor) {
+            $('routeStairNote').textContent = `🪜 Use ${labelOf(leg.startStair)} → ${labelOf(leg.endStair)}`;
+            $('continueFloorBtn').textContent = `Continue to Floor ${leg.to.floor} →`;
+            $('continueFloorBtn').onclick = () => continueToFloor(leg.to.floor);
+        } else if (floor === leg.to.floor) {
+            $('routeStairNote').textContent = `🪜 Arrived via ${labelOf(leg.endStair)} (from ${labelOf(leg.startStair)})`;
+            $('continueFloorBtn').textContent = `← Back to Floor ${leg.from.floor}`;
+            $('continueFloorBtn').onclick = () => continueToFloor(leg.from.floor);
         } else {
-            $('routeStairNote').textContent = `🪜 Arrived via ${labelOf(endStair)} (from ${labelOf(startStair)})`;
-            $('continueFloorBtn').textContent = `← Back to Floor ${start.floor}`;
-            $('continueFloorBtn').onclick = () => continueToFloor(start.floor);
+            $('routeStairNote').textContent = `Leg ${leg.index} starts on Floor ${leg.from.floor}`;
+            $('continueFloorBtn').textContent = `Go to Floor ${leg.from.floor} →`;
+            $('continueFloorBtn').onclick = () => continueToFloor(leg.from.floor);
         }
-    } else if (!leg) {
+    } else if (floor !== leg.from.floor) {
         $('routeFloorCta').style.display = 'flex';
-        $('routeStairNote').textContent = `Route is on Floor ${start.floor}`;
-        $('continueFloorBtn').textContent = `Go to Floor ${start.floor} →`;
-        $('continueFloorBtn').onclick = () => continueToFloor(start.floor);
+        $('routeStairNote').textContent = `Leg ${leg.index} is on Floor ${leg.from.floor}`;
+        $('continueFloorBtn').textContent = `Go to Floor ${leg.from.floor} →`;
+        $('continueFloorBtn').onclick = () => continueToFloor(leg.from.floor);
     } else {
         $('routeFloorCta').style.display = 'none';
     }
 
-    if (!leg) return;
+    const stepBtn = $('routeStepBtn');
+    const isFinalLeg = activeIdx >= routeLegs.length - 1;
+    if (!isFinalLeg) {
+        const nextIdx = activeIdx + 1;
+        const isNextFinal = nextIdx === routeLegs.length - 1;
+        stepBtn.classList.remove('is-finish');
+        stepBtn.textContent = isNextFinal ? 'Next: Final Destination →' : `Next: Stop ${nextIdx + 1} →`;
+        stepBtn.onclick = () => selectRouteLeg(nextIdx);
+    } else {
+        stepBtn.classList.add('is-finish');
+        stepBtn.textContent = 'Finish / Clear Route';
+        stepBtn.onclick = () => $('clearPathBtn').click();
+    }
 
-    routeLayer = L.polyline(leg.coords, {
-        color: isLight() ? '#10b981' : '#2ed573',
+    if (!segOnFloor) return;
+
+    routeLinesGroup = L.featureGroup();
+    routePinsGroup = L.layerGroup();
+    const routeColor = isLight() ? '#10b981' : '#2ed573';
+
+    L.polyline(segOnFloor.coords, {
+        pane: 'activePathPane',
+        interactive: false,
+        color: routeColor,
         weight: 6,
         opacity: 0.95,
         lineCap: 'round',
         lineJoin: 'round',
         className: 'animated-route'
-    }).addTo(map);
+    }).addTo(routeLinesGroup);
+    routeLinesGroup.addTo(map);
 
-    if (!isCrossFloor) {
-        startMarker = L.circleMarker(start.latlng, { radius: 9, fillColor: '#2ed573', color: '#fff', weight: 2.5, fillOpacity: 1 }).addTo(map);
-        endMarker = L.circleMarker(end.latlng, { radius: 9, fillColor: '#6f61e8', color: '#fff', weight: 2.5, fillOpacity: 1 }).addTo(map);
-    } else if (floor === start.floor) {
-        startMarker = L.circleMarker(start.latlng, { radius: 9, fillColor: '#2ed573', color: '#fff', weight: 2.5, fillOpacity: 1 }).addTo(map);
-        stairMarker = L.circleMarker(startStair.latlng, { radius: 11, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
-            .addTo(map)
-            .bindPopup(
-                `<div class="custom-popup">
-                    <div class="popup-category">Floor ${start.floor} → Floor ${end.floor}</div>
-                    <div class="popup-name">Use ${esc(labelOf(startStair))} → ${esc(labelOf(endStair))}</div>
-                    <div class="popup-actions">
-                        <button class="popup-btn stair-go" onclick="continueToFloor(${end.floor})">🪜 Continue to Floor ${end.floor} →</button>
-                    </div>
-                </div>`,
-                { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] }
-            );
-        if (openStairPopup) setTimeout(() => stairMarker && stairMarker.openPopup(), 450);
-    } else {
-        stairMarker = L.circleMarker(endStair.latlng, { radius: 10, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
-            .addTo(map)
-            .bindPopup(
-                `<div class="custom-popup">
-                    <div class="popup-category">Arrived on Floor ${end.floor}</div>
-                    <div class="popup-name">${esc(labelOf(endStair))}</div>
-                    <div class="popup-actions">
-                        <button class="popup-btn stair-go" onclick="continueToFloor(${start.floor})">← Back to Floor ${start.floor}</button>
-                    </div>
-                </div>`,
-                { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] }
-            );
-        endMarker = L.circleMarker(end.latlng, { radius: 9, fillColor: '#6f61e8', color: '#fff', weight: 2.5, fillOpacity: 1 }).addTo(map);
+    // Draw pins ONLY for the current leg's start and end checkpoints on this floor
+    const fromMeta = checkpointMeta(activeIdx, waypoints.length);
+    const toMeta = checkpointMeta(activeIdx + 1, waypoints.length);
+    if (leg.from.floor === floor && leg.from.latlng) {
+        makeCheckpointPin(leg.from.latlng, fromMeta.lbl, fromMeta.cls, `${fromMeta.lbl}: ${optionText(leg.from)}`).addTo(routePinsGroup);
+    }
+    if (leg.to.floor === floor && leg.to.latlng) {
+        makeCheckpointPin(leg.to.latlng, toMeta.lbl, toMeta.cls, `${toMeta.lbl}: ${optionText(leg.to)}`).addTo(routePinsGroup);
     }
 
-    if (fitToRoute) map.fitBounds(routeLayer.getBounds(), { padding: [60, 60] });
+    // Draw staircase transition marker ONLY for the current leg
+    let activeStairMarker = null;
+    if (leg.isCrossFloor) {
+        if (floor === leg.from.floor && leg.startStair?.latlng) {
+            activeStairMarker = L.circleMarker(leg.startStair.latlng, { pane: 'activePathPane', radius: 11, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
+                .bindPopup(
+                    `<div class="custom-popup">
+                        <div class="popup-category">Floor ${leg.from.floor} → Floor ${leg.to.floor}</div>
+                        <div class="popup-name">Use ${esc(labelOf(leg.startStair))} → ${esc(labelOf(leg.endStair))}</div>
+                        <div class="popup-actions">
+                            <button class="popup-btn stair-go" onclick="continueToFloor(${leg.to.floor})">🪜 Continue to Floor ${leg.to.floor} →</button>
+                        </div>
+                    </div>`,
+                    { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] }
+                );
+            activeStairMarker.addTo(routePinsGroup);
+        } else if (floor === leg.to.floor && leg.endStair?.latlng) {
+            L.circleMarker(leg.endStair.latlng, { pane: 'activePathPane', radius: 10, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
+                .bindPopup(
+                    `<div class="custom-popup">
+                        <div class="popup-category">Arrived on Floor ${leg.to.floor}</div>
+                        <div class="popup-name">${esc(labelOf(leg.endStair))}</div>
+                        <div class="popup-actions">
+                            <button class="popup-btn stair-go" onclick="continueToFloor(${leg.from.floor})">← Back to Floor ${leg.from.floor}</button>
+                        </div>
+                    </div>`,
+                    { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] }
+                )
+                .addTo(routePinsGroup);
+        }
+    }
+
+    routePinsGroup.addTo(map);
+    if (openStairPopup && activeStairMarker) {
+        setTimeout(() => activeStairMarker && activeStairMarker.openPopup(), 450);
+    }
+
+    if (fitToRoute && routeLinesGroup.getBounds().isValid()) {
+        map.fitBounds(routeLinesGroup.getBounds(), { padding: [60, 60] });
+    }
+}
+
+async function computeRouteSegment(fromPt, toPt) {
+    if (fromPt.floor === toPt.floor) {
+        const floorData = await ensureFloorData(fromPt.floor);
+        const leg = computeLeg(fromPt, toPt, floorData.graph);
+        if (!leg) return null;
+        return {
+            isCrossFloor: false,
+            from: fromPt,
+            to: toPt,
+            rawDist: leg.dist,
+            floorSegments: [{ floor: fromPt.floor, coords: leg.coords }]
+        };
+    }
+
+    const [sData, eData] = await Promise.all([ensureFloorData(fromPt.floor), ensureFloorData(toPt.floor)]);
+    const startStairs = getFloorStairs(fromPt.floor);
+    if (!startStairs.length) return null;
+
+    let best = null;
+    for (const stair of startStairs) {
+        const leg1 = computeLeg(fromPt, stair, sData.graph);
+        if (!leg1) continue;
+        const paired = pairStair(stair, toPt.floor);
+        if (!paired) continue;
+        const leg2 = computeLeg(paired, toPt, eData.graph);
+        if (!leg2) continue;
+        const totalDist = leg1.dist + leg2.dist;
+        if (!best || totalDist < best.totalDist) {
+            best = { startStair: stair, endStair: paired, leg1, leg2, totalDist };
+        }
+    }
+    if (!best) return null;
+
+    return {
+        isCrossFloor: true,
+        from: fromPt,
+        to: toPt,
+        startStair: best.startStair,
+        endStair: best.endStair,
+        rawDist: best.totalDist,
+        floorSegments: [
+            { floor: fromPt.floor, coords: best.leg1.coords },
+            { floor: toPt.floor, coords: best.leg2.coords }
+        ]
+    };
 }
 
 async function calculatePath() {
     if (!allPoints.length) await loadAllPoints();
-    const s = allPointsById[$('startSelect').value] || pointsById[$('startSelect').value];
-    const e = allPointsById[$('endSelect').value] || pointsById[$('endSelect').value];
-    if (!s || !e) return showToast('Please select both origin and destination.', 'warning');
-    if (s.db_id === e.db_id) return showToast('Origin and destination must differ.', 'warning');
+    const resolvePt = val => (val ? (allPointsById[val] || pointsById[val] || null) : null);
+
+    const startPt = resolvePt($('startSelect').value);
+    const endPt = resolvePt($('endSelect').value);
+    if (!startPt || !endPt) return showToast('Please select both origin and destination.', 'warning');
+
+    const intermediatePts = Array.from(document.querySelectorAll('#intermediateStopsList .stop-select'))
+        .map(sel => resolvePt(sel.value))
+        .filter(Boolean);
+    const waypoints = [startPt, ...intermediatePts, endPt];
+
+    for (let i = 0; i < waypoints.length - 1; i++) {
+        if (waypoints[i].db_id === waypoints[i + 1].db_id) {
+            return showToast('Consecutive route checkpoints must differ.', 'warning');
+        }
+    }
 
     $('findPathBtn').disabled = true;
     try {
-        if (s.floor === e.floor) {
-            const floorData = await ensureFloorData(s.floor);
-            const leg = computeLeg(s, e, floorData.graph);
-            if (!leg) return showToast('No connected corridor path found.', 'error');
+        const routeLegs = [];
+        let totalRawDist = 0;
+        let floorChanges = 0;
 
-            activeRoute = {
-                isCrossFloor: false,
-                start: s,
-                end: e,
-                totalDist: leg.dist,
-                totalPoints: leg.coords.length,
-                legs: { [s.floor]: leg }
-            };
-
-            if (currentFloor !== s.floor) {
-                await switchFloor(s.floor, { fit: false, keepRoute: true });
-            } else {
-                renderActiveRouteLeg(s.floor, { fitToRoute: true });
+        for (let i = 0; i < waypoints.length - 1; i++) {
+            const fromPt = waypoints[i];
+            const toPt = waypoints[i + 1];
+            const seg = await computeRouteSegment(fromPt, toPt);
+            if (!seg) {
+                return showToast(`Could not find a connected path from ${labelOf(fromPt)} to ${labelOf(toPt)}.`, 'error');
             }
-            logSearchEvent('route', { destinationId: e.db_id });
-            showToast('Shortest path found (' + Math.round(leg.dist) + ' units)', 'success');
-            return;
+            routeLegs.push({ index: i + 1, ...seg });
+            totalRawDist += seg.rawDist;
+            if (seg.isCrossFloor) floorChanges += 1;
         }
 
-        // Cross-floor routing: evaluate every valid staircase pair and pick shortest total combined distance
-        const [sData, eData] = await Promise.all([ensureFloorData(s.floor), ensureFloorData(e.floor)]);
-        const startStairs = getFloorStairs(s.floor);
-        if (!startStairs.length) return showToast(`No staircases found on Floor ${s.floor}.`, 'error');
-
-        let best = null;
-        for (const stair of startStairs) {
-            const leg1 = computeLeg(s, stair, sData.graph);
-            if (!leg1) continue;
-            const paired = pairStair(stair, e.floor);
-            if (!paired) continue;
-            const leg2 = computeLeg(paired, e, eData.graph);
-            if (!leg2) continue;
-            const totalDist = leg1.dist + leg2.dist;
-            if (!best || totalDist < best.totalDist) {
-                best = { startStair: stair, endStair: paired, leg1, leg2, totalDist };
-            }
-        }
-
-        if (!best) {
-            return showToast('Could not connect start and destination through any staircase.', 'error');
-        }
-
+        const metrics = formatRouteMetrics(totalRawDist, floorChanges);
         activeRoute = {
-            isCrossFloor: true,
-            start: s,
-            end: e,
-            startStair: best.startStair,
-            endStair: best.endStair,
-            totalDist: best.totalDist,
-            totalPoints: best.leg1.coords.length + best.leg2.coords.length,
-            legs: {
-                [s.floor]: best.leg1,
-                [e.floor]: best.leg2
-            }
+            waypoints,
+            routeLegs,
+            activeLegIndex: 0,
+            totalRawDist,
+            floorChanges,
+            metrics
         };
 
-        if (currentFloor !== s.floor) {
-            await switchFloor(s.floor, { fit: false, keepRoute: true });
+        await selectRouteLeg(0);
+        logSearchEvent('route', { destinationId: endPt.db_id });
+
+        const leg1 = routeLegs[0];
+        if (intermediatePts.length > 0) {
+            showToast(`Multi-stop route (${routeLegs.length} legs · ${metrics.distText} · ${metrics.timeText})`, 'success');
+        } else if (leg1.isCrossFloor) {
+            showToast(`Cross-floor route via ${labelOf(leg1.startStair)} → ${labelOf(leg1.endStair)} (${metrics.distText} · ${metrics.timeText})`, 'success');
+        } else {
+            showToast(`Shortest path found (${metrics.distText} · ${metrics.timeText})`, 'success');
         }
-        renderActiveRouteLeg(s.floor, { fitToRoute: true, openStairPopup: true });
-        logSearchEvent('route', { destinationId: e.db_id });
-        showToast(`Cross-floor route via ${labelOf(best.startStair)} → ${labelOf(best.endStair)} (${Math.round(best.totalDist)} units)`, 'success');
     } catch (err) {
         console.error(err);
         showToast('Routing error: ' + (err.message || err), 'error');
@@ -652,14 +1029,76 @@ document.querySelectorAll('.floor-btn').forEach(btn => btn.addEventListener('cli
     if (f !== currentFloor) switchFloor(f, { fit: !activeRoute, keepRoute: true });
 }));
 
-// ─── Unified Auth & Role Detection (Admin vs. Lecturer) ───
-let justSignedIn = false;
+// ─── Unified Auth, Role Detection & 15-Min Inactivity Timeout ───
+const INACTIVITY_LIMIT_MS = 15 * 60 * 1000;
+const ACTIVITY_KEY = 'staffLastActivity';
+const ACTIVITY_THROTTLE_MS = 3000;
+let lastActivity = Number(localStorage.getItem(ACTIVITY_KEY)) || Date.now();
+let lastActivityWrite = 0;
+let inactivityExpiryInFlight = false;
+
+function recordStaffActivity(force = false) {
+    if (!currentUser) return;
+    const now = Date.now();
+    if (!force && now - lastActivityWrite < ACTIVITY_THROTTLE_MS) return;
+    lastActivity = now;
+    lastActivityWrite = now;
+    localStorage.setItem(ACTIVITY_KEY, String(now));
+}
+
+function isSessionInactive() {
+    const stored = Number(localStorage.getItem(ACTIVITY_KEY));
+    const ts = Number.isFinite(stored) && stored > 0 ? stored : lastActivity;
+    return ts > 0 && (Date.now() - ts >= INACTIVITY_LIMIT_MS);
+}
+
+async function expireInactiveSession() {
+    if (inactivityExpiryInFlight) return;
+    inactivityExpiryInFlight = true;
+    try {
+        await sb.auth.signOut();
+    } finally {
+        localStorage.removeItem(ACTIVITY_KEY);
+        lastActivity = 0;
+        inactivityExpiryInFlight = false;
+    }
+    closeDrawer();
+    ['editModal', 'lecturerModal', 'changePasswordModal', 'dashboardModal'].forEach(closeModal);
+    await setAuthSession(null, 'SIGNED_OUT');
+    showToast('Your session has expired after 15 minutes of inactivity. Please log in again.', 'warning');
+}
+
+['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'].forEach(evt => {
+    document.addEventListener(evt, () => recordStaffActivity(false), { passive: true, capture: true });
+});
+
+setInterval(() => {
+    if (currentUser && isSessionInactive()) expireInactiveSession();
+}, 15000);
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && currentUser && isSessionInactive()) {
+        expireInactiveSession();
+    }
+});
 
 async function setAuthSession(session, event = '') {
     let user = session?.user || null;
     if (!user && event !== 'SIGNED_OUT') {
         const { data } = await sb.auth.getUser();
         user = data?.user || null;
+    }
+
+    // Check inactivity BEFORE restoring a persisted session on page load
+    if (user && event !== 'SIGNED_IN') {
+        const storedTs = Number(localStorage.getItem(ACTIVITY_KEY));
+        if (storedTs > 0 && Date.now() - storedTs >= INACTIVITY_LIMIT_MS) {
+            await sb.auth.signOut();
+            localStorage.removeItem(ACTIVITY_KEY);
+            lastActivity = 0;
+            user = null;
+            showToast('Your session has expired after 15 minutes of inactivity. Please log in again.', 'warning');
+        }
     }
 
     currentUser = user;
@@ -669,6 +1108,9 @@ async function setAuthSession(session, event = '') {
     let roleError = null;
 
     if (currentUser) {
+        if (event === 'SIGNED_IN' || !localStorage.getItem(ACTIVITY_KEY)) {
+            recordStaffActivity(true);
+        }
         try {
             const { data: lp, error } = await sb.from('lecturer_profiles')
                 .select('*')
@@ -693,6 +1135,8 @@ async function setAuthSession(session, event = '') {
             alert('Unable to verify account role: ' + (err.message || err));
             showToast('Role verification error', 'error');
         }
+    } else {
+        localStorage.removeItem(ACTIVITY_KEY);
     }
 
     document.body.classList.toggle('is-admin', userRole === 'admin');
@@ -700,7 +1144,9 @@ async function setAuthSession(session, event = '') {
     document.body.classList.toggle('is-auth-error', !!roleError && !!currentUser);
 
     if (userRole === 'admin') {
+        updateFooterAvatar();
         $('staffEmail').textContent = currentUser.email || 'Admin';
+        $('staffEmail').title = currentUser.email || 'Admin';
         $('roleBadge').textContent = 'Admin';
         $('authBtnText').textContent = 'Logout';
         $('hintText').textContent = 'Edit Mode active: click any point and choose "Edit Point".';
@@ -709,33 +1155,28 @@ async function setAuthSession(session, event = '') {
         const displayName = lecturerDisplayName();
         $('staffEmail').textContent = displayName;
         $('staffEmail').title = displayName;
+        updateFooterAvatar();
         $('roleBadge').textContent = 'Lecturer';
         $('authBtnText').textContent = 'Logout';
         $('hintText').textContent = 'Click "My Room Status" below to update your live availability.';
         await syncLecturerModal();
         closeDrawer();
         closeModal('dashboardModal');
-        if (justSignedIn || event === 'SIGNED_IN') {
-            justSignedIn = false;
-            openModal('lecturerModal');
-        }
     } else if (roleError && currentUser) {
-        justSignedIn = false;
+        updateFooterAvatar();
         $('staffEmail').textContent = currentUser.email || 'Signed in';
         $('roleBadge').textContent = 'Limited';
         $('authBtnText').textContent = 'Logout';
         $('hintText').textContent = 'Role lookup failed — admin and lecturer tools are disabled.';
         closeDrawer();
-        closeModal('dashboardModal');
-        closeModal('lecturerModal');
+        ['editModal', 'dashboardModal', 'lecturerModal', 'changePasswordModal'].forEach(closeModal);
     } else {
-        justSignedIn = false;
+        updateFooterAvatar();
         $('staffEmail').textContent = '';
         $('authBtnText').textContent = 'Staff / Admin Login';
         $('hintText').textContent = 'Click any point on the map to inspect it or set it as origin/destination.';
         closeDrawer();
-        closeModal('dashboardModal');
-        closeModal('lecturerModal');
+        ['editModal', 'dashboardModal', 'lecturerModal', 'changePasswordModal'].forEach(closeModal);
     }
 
     if (floorCache[currentFloor]) renderPoints(floorCache[currentFloor].points);
@@ -743,25 +1184,61 @@ async function setAuthSession(session, event = '') {
 }
 
 const openModal = id => $(id).classList.add('open');
-const closeModal = id => $(id).classList.remove('open');
+const closeModal = id => {
+    $(id).classList.remove('open');
+    if (id === 'loginModal') showLoginError('');
+    if (id === 'changePasswordModal') resetChangePasswordForm();
+};
+
+function showLoginError(msg = '') {
+    const el = $('loginErrorMsg');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('is-visible', Boolean(msg));
+}
 
 $('authBtn').addEventListener('click', async () => {
     if (currentUser) {
         await sb.auth.signOut();
+        localStorage.removeItem(ACTIVITY_KEY);
+        lastActivity = 0;
         showToast('Logged out', 'info');
     } else {
+        showLoginError('');
         openModal('loginModal');
         setTimeout(() => $('loginEmail').focus(), 50);
     }
 });
+['loginEmail', 'loginPassword'].forEach(id => $(id).addEventListener('input', () => showLoginError('')));
 $('loginCancel').addEventListener('click', () => closeModal('loginModal'));
 $('loginForm').addEventListener('submit', async e => {
     e.preventDefault();
+    const email = $('loginEmail').value.trim();
+    const password = $('loginPassword').value;
+    showLoginError('');
+
+    if (!email || !password) {
+        const msg = 'Please enter both email and password.';
+        showLoginError(msg);
+        showToast(msg, 'error');
+        (!email ? $('loginEmail') : $('loginPassword')).focus();
+        return;
+    }
+
     $('loginSubmit').disabled = true;
-    justSignedIn = true;
-    const { error } = await sb.auth.signInWithPassword({ email: $('loginEmail').value.trim(), password: $('loginPassword').value });
+    const { error } = await sb.auth.signInWithPassword({ email, password });
     $('loginSubmit').disabled = false;
-    if (error) { justSignedIn = false; return showToast('Login failed: ' + error.message, 'error'); }
+    if (error) {
+        const msg = /invalid/i.test(error.message)
+            ? 'Invalid email or password. Please try again.'
+            : error.message;
+        showLoginError(msg);
+        return showToast('Login failed: ' + msg, 'error');
+    }
+    const now = Date.now();
+    lastActivity = now;
+    lastActivityWrite = now;
+    localStorage.setItem(ACTIVITY_KEY, String(now));
     $('loginPassword').value = '';
     closeModal('loginModal');
     showToast('Signed in successfully!', 'success');
@@ -785,6 +1262,32 @@ function lecturerDisplayName() {
     return (lecturerProfile?.lecturer_name || '').trim() || (pt?.name || '').trim() || 'Lecturer';
 }
 
+function updateFooterAvatar() {
+    const el = $('staffAvatar');
+    if (!el) return;
+    if (userRole === 'lecturer' && lecturerProfile) {
+        el.innerHTML = avatarInnerHtml(lecturerProfile.photo_url, lecturerDisplayName());
+        el.style.display = 'inline-flex';
+    } else {
+        el.innerHTML = '';
+        el.style.display = 'none';
+    }
+}
+
+function showPhotoUploadError(msg = '') {
+    const el = $('lecPhotoError');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('is-visible', Boolean(msg));
+}
+
+function renderLecturerModalAvatar(photoUrl) {
+    const preview = $('lecAvatarPreview');
+    if (preview) preview.innerHTML = avatarInnerHtml(photoUrl, lecturerDisplayName());
+    if ($('lecUploadPhotoBtn')) $('lecUploadPhotoBtn').textContent = photoUrl ? 'Change Photo' : 'Upload Photo';
+    if ($('lecRemovePhotoBtn')) $('lecRemovePhotoBtn').style.display = photoUrl ? 'inline-flex' : 'none';
+}
+
 async function syncLecturerModal() {
     if (!lecturerProfile) return;
     let pt = allPointsById[lecturerProfile.room_id] || pointsById[lecturerProfile.room_id];
@@ -796,14 +1299,140 @@ async function syncLecturerModal() {
         const displayName = lecturerDisplayName();
         $('staffEmail').textContent = displayName;
         $('staffEmail').title = displayName;
+        updateFooterAvatar();
     }
     $('lecRoomLabel').textContent = pt
         ? `Assigned Room: ${pt.room_code ? pt.room_code + ' — ' : ''}${pt.name || labelOf(pt)} (Floor ${pt.floor})`
         : (lecturerProfile.room_id != null ? `Assigned Room ID: ${lecturerProfile.room_id}` : 'No room assigned yet');
+    renderLecturerModalAvatar(lecturerProfile.photo_url);
+    showPhotoUploadError('');
+    if ($('lecPhotoInput')) $('lecPhotoInput').value = '';
     setSelectedLecStatus(lecturerProfile.status);
     $('lecNote').value = lecturerProfile.status_note ?? '';
     $('lecHours').value = lecturerProfile.consultation_hours ?? '';
     $('lecContact').value = lecturerProfile.contact_info ?? '';
+}
+
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const ALLOWED_PHOTO_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+
+$('lecUploadPhotoBtn').addEventListener('click', () => {
+    showPhotoUploadError('');
+    $('lecPhotoInput').click();
+});
+
+$('lecPhotoInput').addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    if (!file || !currentUser || !lecturerProfile) return;
+    showPhotoUploadError('');
+
+    if (!file.type.startsWith('image/') || !ALLOWED_PHOTO_EXT[file.type]) {
+        showPhotoUploadError('Please select a PNG, JPG, or WEBP image file.');
+        e.target.value = '';
+        return;
+    }
+    if (file.size > MAX_PHOTO_BYTES) {
+        showPhotoUploadError('Image must be 2MB or smaller.');
+        e.target.value = '';
+        return;
+    }
+
+    const prevPhotoUrl = lecturerProfile.photo_url || null;
+    const objectUrl = URL.createObjectURL(file);
+    $('lecAvatarPreview').innerHTML = `<img src="${objectUrl}" alt="Photo preview">`;
+    $('lecUploadPhotoBtn').disabled = true;
+    $('lecUploadPhotoBtn').textContent = 'Uploading…';
+    if ($('lecRemovePhotoBtn')) $('lecRemovePhotoBtn').disabled = true;
+
+    try {
+        const ext = ALLOWED_PHOTO_EXT[file.type];
+        const filePath = `${currentUser.id}/avatar.${ext}`;
+        const { error: uploadError } = await sb.storage
+            .from('lecturer-avatars')
+            .upload(filePath, file, { upsert: true });
+        if (uploadError) throw uploadError;
+
+        const { data: urlData } = sb.storage.from('lecturer-avatars').getPublicUrl(filePath);
+        const publicUrl = `${urlData.publicUrl}?t=${Date.now()}`;
+
+        const { data: updatedProfile, error: dbError } = await sb
+            .from('lecturer_profiles')
+            .update({ photo_url: publicUrl, updated_at: new Date().toISOString() })
+            .eq('id', currentUser.id)
+            .select()
+            .maybeSingle();
+        if (dbError) throw dbError;
+
+        if (updatedProfile) lecturerProfile = updatedProfile;
+        else lecturerProfile.photo_url = publicUrl;
+
+        if (lecturerProfile.room_id != null) lecturersByRoomId[lecturerProfile.room_id] = lecturerProfile;
+        renderLecturerModalAvatar(lecturerProfile.photo_url);
+        updateFooterAvatar();
+        await loadLecturerProfiles();
+        showToast('Profile photo updated!', 'success');
+    } catch (err) {
+        console.error('Avatar upload error:', err);
+        renderLecturerModalAvatar(prevPhotoUrl);
+        const msg = err?.message || 'Could not upload profile photo.';
+        showPhotoUploadError(msg);
+        showToast('Photo upload failed: ' + msg, 'error');
+    } finally {
+        URL.revokeObjectURL(objectUrl);
+        $('lecUploadPhotoBtn').disabled = false;
+        $('lecUploadPhotoBtn').textContent = lecturerProfile?.photo_url ? 'Change Photo' : 'Upload Photo';
+        if ($('lecRemovePhotoBtn')) $('lecRemovePhotoBtn').disabled = false;
+        e.target.value = '';
+    }
+});
+
+$('lecRemovePhotoBtn').addEventListener('click', async () => {
+    if (!currentUser || !lecturerProfile) return;
+    $('lecRemovePhotoBtn').disabled = true;
+    $('lecUploadPhotoBtn').disabled = true;
+    showPhotoUploadError('');
+    try {
+        const { data: updatedProfile, error } = await sb
+            .from('lecturer_profiles')
+            .update({ photo_url: null, updated_at: new Date().toISOString() })
+            .eq('id', currentUser.id)
+            .select()
+            .maybeSingle();
+        if (error) throw error;
+
+        if (updatedProfile) lecturerProfile = updatedProfile;
+        else lecturerProfile.photo_url = null;
+
+        if (lecturerProfile.room_id != null) lecturersByRoomId[lecturerProfile.room_id] = lecturerProfile;
+        renderLecturerModalAvatar(null);
+        updateFooterAvatar();
+        await loadLecturerProfiles();
+        showToast('Profile photo removed.', 'info');
+    } catch (err) {
+        const msg = err?.message || 'Could not remove photo.';
+        showPhotoUploadError(msg);
+        showToast('Remove failed: ' + msg, 'error');
+    } finally {
+        $('lecRemovePhotoBtn').disabled = false;
+        $('lecUploadPhotoBtn').disabled = false;
+    }
+});
+
+let changePwCloseTimer = null;
+
+function showChangePwFeedback(text = '', type = '') {
+    const el = $('changePasswordFeedback');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'lec-pw-msg' + (type ? ` is-${type}` : '');
+}
+
+function resetChangePasswordForm() {
+    clearTimeout(changePwCloseTimer);
+    if ($('lecCurrentPassword')) $('lecCurrentPassword').value = '';
+    if ($('lecNewPassword')) $('lecNewPassword').value = '';
+    if ($('lecConfirmPassword')) $('lecConfirmPassword').value = '';
+    showChangePwFeedback('');
 }
 
 document.querySelectorAll('#lecStatusPicker .status-choice').forEach(btn => {
@@ -820,6 +1449,23 @@ $('lecReportBtn').addEventListener('click', () => {
     closeModal('lecturerModal');
     openReport(rid, email);
 });
+$('openChangePwBtn').addEventListener('click', () => {
+    closeModal('lecturerModal');
+    resetChangePasswordForm();
+    openModal('changePasswordModal');
+    setTimeout(() => $('lecCurrentPassword').focus(), 50);
+});
+function returnToLecturerPanel() {
+    closeModal('changePasswordModal');
+    resetChangePasswordForm();
+    if (userRole === 'lecturer') openModal('lecturerModal');
+}
+$('changePwCancel').addEventListener('click', returnToLecturerPanel);
+$('changePwClose').addEventListener('click', returnToLecturerPanel);
+['lecCurrentPassword', 'lecNewPassword', 'lecConfirmPassword'].forEach(id => {
+    $(id).addEventListener('input', () => showChangePwFeedback(''));
+});
+
 $('lecturerForm').addEventListener('submit', async e => {
     e.preventDefault();
     if (!lecturerProfile || !currentUser) return;
@@ -845,6 +1491,77 @@ $('lecturerForm').addEventListener('submit', async e => {
     if (floorCache[currentFloor]) renderPoints(floorCache[currentFloor].points);
     closeModal('lecturerModal');
     showToast('Status updated to ' + statusLabel(normalizedStatus), 'success');
+});
+
+$('changePasswordForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const currentPassword = $('lecCurrentPassword').value;
+    const newPassword = $('lecNewPassword').value;
+    const confirmPassword = $('lecConfirmPassword').value;
+
+    showChangePwFeedback('');
+    if (!currentPassword || !newPassword || !confirmPassword) {
+        showChangePwFeedback('Please fill in current, new, and confirmation password fields.', 'error');
+        (!currentPassword ? $('lecCurrentPassword') : (!newPassword ? $('lecNewPassword') : $('lecConfirmPassword'))).focus();
+        return;
+    }
+    if (newPassword.length < 6) {
+        showChangePwFeedback('New password must be at least 6 characters long.', 'error');
+        $('lecNewPassword').focus();
+        return;
+    }
+    if (newPassword !== confirmPassword) {
+        showChangePwFeedback('New password and confirmation do not match.', 'error');
+        $('lecConfirmPassword').focus();
+        return;
+    }
+    if (newPassword === currentPassword) {
+        showChangePwFeedback('New password must be different from your current password.', 'error');
+        $('lecNewPassword').focus();
+        return;
+    }
+
+    $('changePwSubmit').disabled = true;
+    try {
+        const { data: { user }, error: userError } = await sb.auth.getUser();
+        if (userError || !user?.email) {
+            showChangePwFeedback(userError?.message || 'Unable to verify current user email.', 'error');
+            return;
+        }
+
+        const { error: verifyError } = await sb.auth.signInWithPassword({
+            email: user.email,
+            password: currentPassword
+        });
+        if (verifyError) {
+            showChangePwFeedback('Current password is incorrect.', 'error');
+            $('lecCurrentPassword').focus();
+            return;
+        }
+
+        const { error: updateError } = await sb.auth.updateUser({ password: newPassword });
+        if (updateError) {
+            showChangePwFeedback(updateError.message, 'error');
+            return showToast('Password update failed: ' + updateError.message, 'error');
+        }
+
+        recordStaffActivity(true);
+        $('lecCurrentPassword').value = '';
+        $('lecNewPassword').value = '';
+        $('lecConfirmPassword').value = '';
+        showChangePwFeedback('Password updated successfully!', 'success');
+        showToast('Password updated successfully!', 'success');
+        clearTimeout(changePwCloseTimer);
+        changePwCloseTimer = setTimeout(() => {
+            closeModal('changePasswordModal');
+            resetChangePasswordForm();
+        }, 1500);
+    } catch (err) {
+        showChangePwFeedback(err?.message || 'Unexpected error updating password.', 'error');
+    } finally {
+        $('changePwSubmit').disabled = false;
+    }
 });
 
 // ─── Edit Point (points are fixed and cannot be deleted) ───
@@ -881,7 +1598,7 @@ $('editForm').addEventListener('submit', async e => {
     loadFloor(currentFloor, { fit: false, force: true });
     loadAllPoints();
 });
-const ALL_MODALS = ['loginModal', 'editModal', 'reportModal', 'lecturerModal', 'dashboardModal'];
+const ALL_MODALS = ['loginModal', 'editModal', 'reportModal', 'lecturerModal', 'changePasswordModal', 'dashboardModal'];
 ALL_MODALS.forEach(id => $(id).addEventListener('click', e => { if (e.target.id === id) closeModal(id); }));
 document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
@@ -891,10 +1608,28 @@ document.addEventListener('keydown', e => {
 });
 
 // ─── Misc UI ───
+$('startSelect').addEventListener('change', () => {
+    if ($('startSelect').value) markStartSelected();
+});
+$('addStopBtn').addEventListener('click', () => addIntermediateStop());
 $('findPathBtn').addEventListener('click', calculatePath);
-$('clearPathBtn').addEventListener('click', () => { removeRoute(); $('startSelect').value = ''; $('endSelect').value = ''; fitAll(); showToast('Route cleared', 'info'); });
+$('clearPathBtn').addEventListener('click', async () => {
+    removeRoute();
+    clearIntermediateStops();
+    $('startSelect').value = '';
+    $('endSelect').value = '';
+    hasSelectedStartPoint = false;
+    if (currentFloor !== 1) {
+        await switchFloor(1, { fit: true, keepRoute: false });
+    } else {
+        syncEntranceStartPrompts();
+        fitAll();
+    }
+    showToast('Route cleared', 'info');
+});
 $('swapLocationsBtn').addEventListener('click', () => {
     const a = $('startSelect').value; $('startSelect').value = $('endSelect').value; $('endSelect').value = a;
+    if ($('startSelect').value) markStartSelected();
     if ($('startSelect').value && $('endSelect').value) calculatePath();
 });
 $('fitBoundsBtn').addEventListener('click', fitAll);
@@ -945,7 +1680,7 @@ async function loadAllPoints() {
 function getAssignableRooms() {
     const list = allPoints.length ? allPoints : Object.values(pointsById);
     return list
-        .filter(p => categoryOf(p) === 'room')
+        .filter(p => { const c = categoryOf(p); return c === 'room' || c === 'admin'; })
         .sort((a, b) => (a.floor - b.floor) || roomLabel(a).localeCompare(roomLabel(b), undefined, { numeric: true }));
 }
 
@@ -1023,19 +1758,24 @@ function renderSearch(q) {
     $('searchClear').classList.toggle('visible', term.length > 0);
     if (!term) { res.classList.remove('open'); res.innerHTML = ''; return; }
 
-    const matches = allPoints.filter(p =>
-        (p.name && p.name.toLowerCase().includes(term)) ||
-        (p.room_code && p.room_code.toLowerCase().includes(term)) ||
-        (p.lect_pos && p.lect_pos.toLowerCase().includes(term)) ||
-        (p.lect_fac && p.lect_fac.toLowerCase().includes(term))
-    ).slice(0, 12);
+    const matches = allPoints.filter(p => {
+        const lp = lecturersByRoomId[p.db_id];
+        return (p.name && p.name.toLowerCase().includes(term)) ||
+            (p.room_code && p.room_code.toLowerCase().includes(term)) ||
+            (p.lect_pos && p.lect_pos.toLowerCase().includes(term)) ||
+            (p.lect_fac && p.lect_fac.toLowerCase().includes(term)) ||
+            (lp?.lecturer_name && lp.lecturer_name.toLowerCase().includes(term));
+    }).slice(0, 12);
 
     if (!matches.length) {
         res.innerHTML = '<div class="search-empty">No matching rooms or lecturers found.</div>';
     } else {
         res.innerHTML = matches.map(p => {
+            const lp = lecturersByRoomId[p.db_id];
             const sub = [p.room_code, p.lect_pos, p.lect_fac].filter(Boolean).join(' · ') || 'Map point';
+            const avatar = lp ? renderAvatarMarkup(lp.photo_url, lp.lecturer_name || labelOf(p), 'lec-avatar-sm') : '';
             return `<button type="button" class="search-item" data-id="${p.db_id}">
+                ${avatar}
                 <div class="search-item-main">
                     <span class="search-item-title">${esc(labelOf(p))}</span>
                     <span class="search-item-sub">${esc(sub)}</span>
@@ -1220,7 +1960,7 @@ async function loadDashboard() {
         populateRoomAssignmentSelect($('newLecRoom'), $('newLecRoom')?.value || '');
 
         const [lecRes, logRes, repRes] = await Promise.all([
-            sb.from('lecturer_profiles').select('id,room_id,lecturer_name,status,updated_at'),
+            sb.from('lecturer_profiles').select('id,room_id,lecturer_name,status,photo_url,updated_at'),
             sb.from('search_logs').select('log_type,destination_id'),
             sb.from('reports').select('status')
         ]);
@@ -1361,6 +2101,7 @@ function renderLecturersManageList(rows) {
         rowEl.innerHTML = `
             <div class="lec-manage-info">
                 <div class="lec-manage-top">
+                    ${renderAvatarMarkup(lp.photo_url, displayName, 'lec-avatar-xs')}
                     <span class="lec-manage-name">${esc(displayName)}</span>
                     <span class="lec-badge ${sc}"><span class="lec-dot ${sc}"></span>${esc(statusLabel(st))}</span>
                 </div>
