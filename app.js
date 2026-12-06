@@ -11,7 +11,8 @@ map.createPane('roomsPane').style.zIndex = 410;        // room markers above spu
 map.createPane('corridorsPane').style.zIndex = 420;    // main corridor network above rooms
 map.createPane('landmarksPane').style.zIndex = 435;    // entrances & stairs above corridors
 map.createPane('statusDotsPane').style.zIndex = 440;   // lecturer availability dots on top
-map.createPane('activePathPane').style.zIndex = 450;   // active navigation path & pins on top
+map.createPane('activePathPane').style.zIndex = 450;   // active navigation route polyline
+map.createPane('routePinsPane').style.zIndex = 470;    // Start, End, checkpoint & stair badges on top
 
 function updateMarkerScale() {
     const zMin = map.getMinZoom();
@@ -743,7 +744,7 @@ function makeCheckpointPin(latlng, label, pinClass, tooltipText) {
         iconSize: [width, 22],
         iconAnchor: [Math.round(width / 2), 11]
     });
-    return L.marker(latlng, { pane: 'activePathPane', icon, keyboard: false })
+    return L.marker(latlng, { pane: 'routePinsPane', icon, zIndexOffset: 1000, keyboard: false })
         .bindTooltip(esc(tooltipText), { direction: 'top', offset: [0, -10] });
 }
 
@@ -866,7 +867,7 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
     let activeStairMarker = null;
     if (leg.isCrossFloor) {
         if (floor === leg.from.floor && leg.startStair?.latlng) {
-            activeStairMarker = L.circleMarker(leg.startStair.latlng, { pane: 'activePathPane', radius: 11, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
+            activeStairMarker = L.circleMarker(leg.startStair.latlng, { pane: 'routePinsPane', radius: 11, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
                 .bindPopup(
                     `<div class="custom-popup">
                         <div class="popup-category">Floor ${leg.from.floor} → Floor ${leg.to.floor}</div>
@@ -879,7 +880,7 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
                 );
             activeStairMarker.addTo(routePinsGroup);
         } else if (floor === leg.to.floor && leg.endStair?.latlng) {
-            L.circleMarker(leg.endStair.latlng, { pane: 'activePathPane', radius: 10, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
+            L.circleMarker(leg.endStair.latlng, { pane: 'routePinsPane', radius: 10, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
                 .bindPopup(
                     `<div class="custom-popup">
                         <div class="popup-category">Arrived on Floor ${leg.to.floor}</div>
