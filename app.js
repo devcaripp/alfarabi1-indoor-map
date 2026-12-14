@@ -73,6 +73,7 @@ function formatRouteMetrics(rawUnits, floorChanges = 0) {
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const formatFloorName = floorNumber => (Number(floorNumber) === 1 ? 'Ground Floor' : '1st Floor');
 
 function showToast(message, type = 'info') {
     const t = document.createElement('div');
@@ -204,14 +205,16 @@ async function ensureFloorData(floor, force = false) {
 
 async function loadFloor(floor, { fit = true, force = false } = {}) {
     $('loading').classList.remove('hidden');
-    $('statusText').textContent = 'Loading Floor ' + floor + '…';
+    const floorLabel = formatFloorName(floor);
+    $('statusText').textContent = `Loading ${floorLabel}…`;
+    if ($('mapFloorWatermark')) $('mapFloorWatermark').textContent = floorLabel;
     try {
         const data = await ensureFloorData(floor, force);
         corridorGraph = data.graph;
         renderPoints(data.points);
         renderCorridors(data.corridorFeatures);
 
-        $('statusText').textContent = 'Floor ' + floor + ' · ' + data.points.length + ' points';
+        $('statusText').textContent = `${floorLabel} · ${data.points.length} points`;
         if (fit !== undefined) updateFrame(fit);
         if (activeRoute) renderActiveRouteLeg(floor, { fitToRoute: fit === false });
     } catch (err) {
@@ -377,7 +380,7 @@ function popupHtml(p) {
     })() : '';
 
     return `<div class="custom-popup">
-        <div class="popup-category">Floor ${p.floor}${p.room_code ? ' · ' + esc(p.room_code) : ''}</div>
+        <div class="popup-category">${esc(formatFloorName(p.floor))}${p.room_code ? ' · ' + esc(p.room_code) : ''}</div>
         <div class="popup-name">${esc(labelOf(p))}</div>
         ${lecHtml}
         <dl class="popup-meta">${row('Room', p.room_code)}${row('Position', p.lect_pos)}${row('Faculty', p.lect_fac)}</dl>
@@ -411,13 +414,14 @@ function categoryOf(p) {
     return 'room';
 }
 
+const ENTRANCE_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"></path><polyline points="8 16 12 12 8 8"></polyline><line x1="2" y1="12" x2="12" y2="12"></line></svg>';
 const STAIR_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 19 9 19 9 14 14 14 14 9 19 9 19 5"></polyline></svg>';
 
 const ICONS = {
-    entrance: L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-entrance"></div>', iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }),
-    stair:    L.divIcon({ className: 'pt-icon', html: `<div class="pt pt-stair">${STAIR_ICON_SVG}</div>`, iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -9] }),
-    admin:    L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-admin"></div>',    iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }),
-    room:     L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-room"></div>',     iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] })
+    entrance: L.divIcon({ className: 'pt-icon', html: `<div class="pt pt-entrance">${ENTRANCE_ICON_SVG}</div>`, iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -9] }),
+    stair:    L.divIcon({ className: 'pt-icon', html: `<div class="pt pt-stair">${STAIR_ICON_SVG}</div>`,    iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -9] }),
+    admin:    L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-admin"></div>',                       iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }),
+    room:     L.divIcon({ className: 'pt-icon', html: '<div class="pt pt-room"></div>',                        iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] })
 };
 
 function attachStartHereTooltip(marker, id) {
@@ -434,8 +438,8 @@ function attachStartHereTooltip(marker, id) {
     marker.bindTooltip(pill, {
         permanent: true,
         interactive: true,
-        direction: 'top',
-        offset: [0, -10],
+        direction: 'bottom',
+        offset: [0, 14],
         className: 'entrance-start-tooltip'
     });
 }
@@ -497,7 +501,7 @@ function renderPoints(rows) {
 
 function optionText(p) {
     const detail = (p.room_code && p.name) ? `${p.room_code} - ${p.name}` : labelOf(p);
-    return `[Floor ${p.floor}] ${detail}`;
+    return `[${formatFloorName(p.floor)}] ${detail}`;
 }
 
 function populatePointSelect(sel, placeholderText = 'Select point…') {
@@ -507,7 +511,7 @@ function populatePointSelect(sel, placeholderText = 'Select point…') {
     sel.innerHTML = `<option value="" disabled selected>${esc(placeholderText)}</option>`;
     [1, 2].forEach(f => {
         const grp = document.createElement('optgroup');
-        grp.label = 'Floor ' + f;
+        grp.label = formatFloorName(f);
         list.filter(p => p.floor === f)
             .sort((a, b) => optionText(a).localeCompare(optionText(b), undefined, { numeric: true }))
             .forEach(p => grp.appendChild(new Option(optionText(p), p.db_id)));
@@ -775,10 +779,11 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
     const leg = routeLegs[activeIdx];
     const segOnFloor = leg.floorSegments.find(fs => fs.floor === floor);
 
+    const floorTitle = formatFloorName(floor);
     $('routeResultCard').style.display = 'block';
     $('resultBadge').textContent = routeLegs.length > 1
-        ? `Leg ${activeIdx + 1} of ${routeLegs.length} · Floor ${floor}`
-        : (leg.isCrossFloor ? `Cross-Floor Route · Floor ${floor}` : 'Optimal Path Computed');
+        ? `Leg ${activeIdx + 1} of ${routeLegs.length} · ${floorTitle}`
+        : (leg.isCrossFloor ? `Cross-Floor Route · ${floorTitle}` : 'Optimal Path Computed');
     $('resultDistance').textContent = metrics.distText;
     $('resultTime').textContent = metrics.timeText;
 
@@ -787,8 +792,8 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
     routeLegs.forEach((item, idx) => {
         const li = document.createElement('li');
         const floorInfo = item.isCrossFloor
-            ? `Floor ${item.from.floor} → Floor ${item.to.floor}`
-            : `Floor ${item.from.floor}`;
+            ? `${formatFloorName(item.from.floor)} → ${formatFloorName(item.to.floor)}`
+            : formatFloorName(item.from.floor);
         li.className = 'route-leg-item' + (idx === activeIdx ? ' is-active' : '');
         li.title = `Show Leg ${item.index}`;
         li.innerHTML = `<span class="route-leg-num">${item.index}.</span>
@@ -801,21 +806,21 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
         $('routeFloorCta').style.display = 'flex';
         if (floor === leg.from.floor) {
             $('routeStairNote').textContent = `🪜 Use ${labelOf(leg.startStair)} → ${labelOf(leg.endStair)}`;
-            $('continueFloorBtn').textContent = `Continue to Floor ${leg.to.floor} →`;
+            $('continueFloorBtn').textContent = `Continue to ${formatFloorName(leg.to.floor)} →`;
             $('continueFloorBtn').onclick = () => continueToFloor(leg.to.floor);
         } else if (floor === leg.to.floor) {
             $('routeStairNote').textContent = `🪜 Arrived via ${labelOf(leg.endStair)} (from ${labelOf(leg.startStair)})`;
-            $('continueFloorBtn').textContent = `← Back to Floor ${leg.from.floor}`;
+            $('continueFloorBtn').textContent = `← Back to ${formatFloorName(leg.from.floor)}`;
             $('continueFloorBtn').onclick = () => continueToFloor(leg.from.floor);
         } else {
-            $('routeStairNote').textContent = `Leg ${leg.index} starts on Floor ${leg.from.floor}`;
-            $('continueFloorBtn').textContent = `Go to Floor ${leg.from.floor} →`;
+            $('routeStairNote').textContent = `Leg ${leg.index} starts on ${formatFloorName(leg.from.floor)}`;
+            $('continueFloorBtn').textContent = `Go to ${formatFloorName(leg.from.floor)} →`;
             $('continueFloorBtn').onclick = () => continueToFloor(leg.from.floor);
         }
     } else if (floor !== leg.from.floor) {
         $('routeFloorCta').style.display = 'flex';
-        $('routeStairNote').textContent = `Leg ${leg.index} is on Floor ${leg.from.floor}`;
-        $('continueFloorBtn').textContent = `Go to Floor ${leg.from.floor} →`;
+        $('routeStairNote').textContent = `Leg ${leg.index} is on ${formatFloorName(leg.from.floor)}`;
+        $('continueFloorBtn').textContent = `Go to ${formatFloorName(leg.from.floor)} →`;
         $('continueFloorBtn').onclick = () => continueToFloor(leg.from.floor);
     } else {
         $('routeFloorCta').style.display = 'none';
@@ -870,10 +875,10 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
             activeStairMarker = L.circleMarker(leg.startStair.latlng, { pane: 'routePinsPane', radius: 11, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
                 .bindPopup(
                     `<div class="custom-popup">
-                        <div class="popup-category">Floor ${leg.from.floor} → Floor ${leg.to.floor}</div>
+                        <div class="popup-category">${esc(formatFloorName(leg.from.floor))} → ${esc(formatFloorName(leg.to.floor))}</div>
                         <div class="popup-name">Use ${esc(labelOf(leg.startStair))} → ${esc(labelOf(leg.endStair))}</div>
                         <div class="popup-actions">
-                            <button class="popup-btn stair-go" onclick="continueToFloor(${leg.to.floor})">🪜 Continue to Floor ${leg.to.floor} →</button>
+                            <button class="popup-btn stair-go" onclick="continueToFloor(${leg.to.floor})">🪜 Continue to ${esc(formatFloorName(leg.to.floor))} →</button>
                         </div>
                     </div>`,
                     { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] }
@@ -883,10 +888,10 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
             L.circleMarker(leg.endStair.latlng, { pane: 'routePinsPane', radius: 10, fillColor: '#f59e0b', color: '#fff', weight: 2.5, fillOpacity: 1 })
                 .bindPopup(
                     `<div class="custom-popup">
-                        <div class="popup-category">Arrived on Floor ${leg.to.floor}</div>
+                        <div class="popup-category">Arrived on ${esc(formatFloorName(leg.to.floor))}</div>
                         <div class="popup-name">${esc(labelOf(leg.endStair))}</div>
                         <div class="popup-actions">
-                            <button class="popup-btn stair-go" onclick="continueToFloor(${leg.from.floor})">← Back to Floor ${leg.from.floor}</button>
+                            <button class="popup-btn stair-go" onclick="continueToFloor(${leg.from.floor})">← Back to ${esc(formatFloorName(leg.from.floor))}</button>
                         </div>
                     </div>`,
                     { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] }
@@ -1303,7 +1308,7 @@ async function syncLecturerModal() {
         updateFooterAvatar();
     }
     $('lecRoomLabel').textContent = pt
-        ? `Assigned Room: ${pt.room_code ? pt.room_code + ' — ' : ''}${pt.name || labelOf(pt)} (Floor ${pt.floor})`
+        ? `Assigned Room: ${pt.room_code ? pt.room_code + ' — ' : ''}${pt.name || labelOf(pt)} (${formatFloorName(pt.floor)})`
         : (lecturerProfile.room_id != null ? `Assigned Room ID: ${lecturerProfile.room_id}` : 'No room assigned yet');
     renderLecturerModalAvatar(lecturerProfile.photo_url);
     showPhotoUploadError('');
@@ -1570,7 +1575,7 @@ window.openEdit = id => {
     if (!isAdmin) return;
     const p = pointsById[id]; if (!p) return;
     editingId = id;
-    $('editSub').textContent = 'db_id ' + id + ' · Floor ' + p.floor;
+    $('editSub').textContent = 'db_id ' + id + ' · ' + formatFloorName(p.floor);
     $('editName').value = p.name ?? '';
     $('editRoomCode').value = p.room_code ?? '';
     $('editLectPos').value = p.lect_pos ?? '';
@@ -1668,7 +1673,7 @@ async function loadAllPoints() {
     sel.innerHTML = '<option value="">— General / not room-specific —</option>';
     [1, 2].forEach(f => {
         const g = document.createElement('optgroup');
-        g.label = 'Floor ' + f;
+        g.label = formatFloorName(f);
         allPoints.filter(p => p.floor === f)
             .sort((a, b) => labelOf(a).localeCompare(labelOf(b), undefined, { numeric: true }))
             .forEach(p => g.appendChild(new Option(labelOf(p) + (p.room_code && p.name ? ` (${p.room_code})` : ''), p.db_id)));
@@ -1688,7 +1693,7 @@ function getAssignableRooms() {
 function roomLabel(p) {
     if (!p) return 'Unassigned';
     const base = p.room_code || labelOf(p);
-    return `[Floor ${p.floor}] ${base}`;
+    return `[${formatFloorName(p.floor)}] ${base}`;
 }
 
 function parseRoomId(raw) {
@@ -1711,10 +1716,10 @@ function populateRoomAssignmentSelect(sel, selectedId = '') {
     const rooms = getAssignableRooms();
     [1, 2].forEach(f => {
         const grp = document.createElement('optgroup');
-        grp.label = 'Floor ' + f;
+        grp.label = formatFloorName(f);
         rooms.filter(p => p.floor === f).forEach(p => {
             const text = p.room_code && p.name && p.name !== p.room_code
-                ? `[Floor ${p.floor}] ${p.room_code} - ${p.name}`
+                ? `[${formatFloorName(p.floor)}] ${p.room_code} - ${p.name}`
                 : roomLabel(p);
             grp.appendChild(new Option(text, p.db_id));
         });
@@ -1781,7 +1786,7 @@ function renderSearch(q) {
                     <span class="search-item-title">${esc(labelOf(p))}</span>
                     <span class="search-item-sub">${esc(sub)}</span>
                 </div>
-                <span class="search-floor-pill">F${p.floor}</span>
+                <span class="search-floor-pill">${esc(formatFloorName(p.floor))}</span>
             </button>`;
         }).join('');
     }
@@ -1896,7 +1901,7 @@ function renderReports() {
             <div class="report-top"><span class="issue-chip">${esc(r.issue_type)}</span><span class="status-pill ${esc(status)}">${esc(status)}</span></div>
             <div class="report-meta">
                 <span>🕒 <strong>${esc(date)}</strong></span>
-                <span>🏢 Floor <strong>${r.floor ?? '—'}</strong></span>
+                <span>🏢 <strong>${r.floor != null ? esc(formatFloorName(r.floor)) : '—'}</strong></span>
                 <span>🚪 <strong>${esc(r.room_code || 'General')}</strong></span>
                 <span>✉️ ${r.reporter_email ? `<a class="mail-link" href="mailto:${encodeURIComponent(r.reporter_email)}?subject=${encodeURIComponent('Re: Your map report #' + r.report_id + ' (' + r.issue_type + ')')}">${esc(r.reporter_email)}</a>` : '<strong>—</strong>'}</span>
             </div>

@@ -534,6 +534,31 @@ body.is-lecturer #lecturerStatusBtn {
     display: none;
 }
 
+/* ─── Map Floor Watermark ─── */
+.map-floor-watermark {
+    position: absolute;
+    top: 24px;
+    left: 118px;
+    z-index: 500;
+    pointer-events: none;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--radius-md);
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(176, 209, 247, 0.18);
+    color: rgba(248, 250, 252, 0.94);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+    user-select: none;
+}
+
 /* ─── Route Inputs with Connected Line ─── */
 .route-inputs-wrapper {
     position: relative;
@@ -1435,7 +1460,8 @@ body.is-lecturer .admin-badge { background:rgba(46,213,115,.16); color:var(--rou
 /* ─── Category point markers ─── */
 .pt-icon { background:transparent; border:none; }
 .pt { position:relative; width:14px; height:14px; box-sizing:border-box; transform:scale(var(--pt-scale, 1)); transition:transform .15s ease, box-shadow .15s ease; cursor:pointer; }
-.pt-entrance { border-radius:50%; background:#2563eb; border:2px solid #93c5fd; box-shadow:0 0 8px rgba(59,130,246,.65); }
+.pt-entrance { width:16px; height:16px; border-radius:4px; background:#083344; border:1.5px solid #22d3ee; box-shadow:0 0 8px rgba(6,182,212,.65); display:flex; align-items:center; justify-content:center; }
+.pt-entrance svg { width:11px; height:11px; fill:none; stroke:#22d3ee; stroke-width:2.3; stroke-linecap:round; stroke-linejoin:round; display:block; }
 .pt-stair { width:16px; height:16px; border-radius:4px; background:#ea580c; border:1.5px solid #fed7aa; box-shadow:0 0 8px rgba(234,88,12,.55); display:flex; align-items:center; justify-content:center; }
 .pt-stair svg { width:11px; height:11px; fill:none; stroke:#ffffff; stroke-width:2.5; stroke-linecap:square; stroke-linejoin:miter; display:block; }
 .pt-room { border-radius:2px; background:#17355c; border:2px solid #5ea0f7; box-shadow:0 0 8px rgba(94,160,247,.55); }
@@ -1576,6 +1602,7 @@ body.is-lecturer .admin-badge { background:rgba(46,213,115,.16); color:var(--rou
 
     #map-container { height: 100vh; height: 100dvh; padding: 8px; }
     #sidebarToggle { top: 16px; left: 16px; }
+    .map-floor-watermark { top: 16px; left: 106px; height: 34px; padding: 0 11px; font-size: 16px; }
     .leaflet-top.leaflet-left { top: 52px; left: 8px; gap: 8px; }
     .leaflet-top.leaflet-right { top: 12px; right: 12px; gap: 8px; }
     .dash-grid, .status-picker, .lec-add-form { grid-template-columns: 1fr; }
@@ -1630,7 +1657,9 @@ body.light-mode.is-lecturer .admin-badge { background: rgba(16, 185, 129, 0.12);
 body.light-mode .pt-status-dot { border-color: #ffffff; }
 body.light-mode .pt-room { background: #dbeafe; border-color: #2563eb; box-shadow: 0 1px 4px rgba(37, 99, 235, 0.25); }
 body.light-mode .pt-admin { background: #f3e8ff; border-color: #7e22ce; box-shadow: 0 1px 4px rgba(126, 34, 206, 0.25); }
-body.light-mode .pt-entrance { background: #dbeafe; border-color: #2563eb; box-shadow: 0 1px 5px rgba(37, 99, 235, 0.3); }
+body.light-mode .pt-entrance { background: #cffafe; border-color: #0891b2; box-shadow: 0 1px 5px rgba(8, 145, 178, 0.3); }
+body.light-mode .pt-entrance svg { stroke: #0e7490; }
+body.light-mode .map-floor-watermark { background: rgba(255, 255, 255, 0.82); color: #1e293b; border-color: rgba(15, 23, 42, 0.14); }
 body.light-mode .entrance-start-pill { background: rgba(255, 255, 255, 0.92); color: #334155; border-color: rgba(15, 23, 42, 0.18); }
 body.light-mode .entrance-start-pill:hover { background: #f8fafc; color: #0f172a; border-color: rgba(15, 23, 42, 0.35); }
 body.light-mode .popup-lec { background: #f8fafc; }

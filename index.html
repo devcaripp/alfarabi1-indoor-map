@@ -45,8 +45,8 @@
             </div>
             <div class="floor-toolbar">
                 <div class="floor-switch" role="tablist" aria-label="Floor selector">
-                    <button class="floor-btn active" id="floorBtn1" data-floor="1">Floor 1</button>
-                    <button class="floor-btn" id="floorBtn2" data-floor="2">Floor 2</button>
+                    <button class="floor-btn active" id="floorBtn1" data-floor="1">Ground Floor</button>
+                    <button class="floor-btn" id="floorBtn2" data-floor="2">1st Floor</button>
                 </div>
                 <button class="btn-ghost btn-icon-sm" id="fitBoundsBtn" title="Fit map to floor">
                     <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg>
@@ -179,6 +179,7 @@
             <svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
             <span>Menu</span>
         </button>
+        <div id="mapFloorWatermark" class="map-floor-watermark" aria-live="polite">Ground Floor</div>
         <div id="map"></div>
         <div id="loading"><div class="spinner"></div></div>
 
@@ -192,7 +193,7 @@
                     <div class="legend-swatch-group"><div class="swatch-corridor"></div><span>Corridors</span></div>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-swatch-group"><div class="pt pt-entrance legend-pt"></div><span>Entrance</span></div>
+                    <div class="legend-swatch-group"><div class="pt pt-entrance legend-pt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"></path><polyline points="8 16 12 12 8 8"></polyline><line x1="2" y1="12" x2="12" y2="12"></line></svg></div><span>Entrance</span></div>
                 </div>
                 <div class="legend-item">
                     <div class="legend-swatch-group"><div class="pt pt-stair legend-pt"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 19 9 19 9 14 14 14 14 9 19 9 19 5"></polyline></svg></div><span>Stairs</span></div>
