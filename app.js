@@ -45,7 +45,7 @@ let allPoints = [];           // all floors
 let allPointsById = {};       // db_id -> row (all floors)
 const floorCache = {};        // floor -> { points, corridorFeatures, graph }
 let corridorGraph = {};
-let corridorsLayer = null, spursLayer = null, pointsLayer = null, statusDotsLayer = null;
+let corridorsLayer = null, spursLayer = null, pointsLayer = null, statusDotsLayer = null, parkingLayer = null;
 let routeLinesGroup = null, routePinsGroup = null;
 let activeRoute = null;       // { waypoints, legsList, polylinesByFloor, stairTransitions, totalRawDist, floorChanges, metrics }
 let hasSelectedStartPoint = false;
@@ -242,6 +242,7 @@ function applyTheme(theme, redraw = true) {
         if (corridorsLayer) corridorsLayer.setStyle(corridorStyle());
         if (routeLinesGroup) routeLinesGroup.setStyle({ color: light ? '#10b981' : '#2ed573' });
         if (paddedBounds) drawFrame();
+        if (Object.keys(pointsById).length) addParkingLandmark(Object.values(pointsById));
     }
 }
 applyTheme(localStorage.getItem('mapTheme') || 'dark', false);
@@ -495,8 +496,58 @@ function renderPoints(rows) {
             }));
         }
     });
+    addParkingLandmark(Object.values(pointsById));
     pointsLayer.addTo(map);
     statusDotsLayer.addTo(map);
+}
+
+function addParkingLandmark(pts) {
+    if (parkingLayer) map.removeLayer(parkingLayer);
+    if (!pts.length) return;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    pts.forEach(p => {
+        if (!p.latlng) return;
+        const [y, x] = p.latlng;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+    });
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return;
+
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    const boxRight = minX - Math.max(spanX * 0.035, 6);
+    const boxLeft = minX - Math.max(spanX * 0.125, 22);
+    const boxBottom = minY - spanY * 0.02;
+    const boxTop = minY + spanY * 0.84;
+
+    const light = isLight();
+    parkingLayer = L.layerGroup();
+
+    const boxBounds = [[boxBottom, boxLeft], [boxTop, boxRight]];
+    L.rectangle(boxBounds, {
+        pane: 'framePane',
+        interactive: false,
+        color: light ? '#cbd5e1' : '#334155',
+        weight: 1,
+        opacity: light ? 0.9 : 0.7,
+        fillColor: light ? '#e2e8f0' : '#1e293b',
+        fillOpacity: light ? 0.88 : 0.75
+    }).addTo(parkingLayer);
+
+    const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svgEl.setAttribute('viewBox', '0 0 100 600');
+    svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    svgEl.innerHTML = '<text x="50" y="300" transform="rotate(-90 50 300)" text-anchor="middle" dominant-baseline="central" class="parking-svg-text">PARKING LOT</text>';
+
+    L.svgOverlay(svgEl, boxBounds, {
+        pane: 'landmarksPane',
+        interactive: false
+    }).addTo(parkingLayer);
+
+    parkingLayer.addTo(map);
 }
 
 function optionText(p) {

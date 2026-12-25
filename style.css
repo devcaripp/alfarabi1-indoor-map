@@ -1469,6 +1469,10 @@ body.is-lecturer .admin-badge { background:rgba(46,213,115,.16); color:var(--rou
 .pt-icon:hover .pt { transform:scale(calc(var(--pt-scale, 1) * 1.35)); filter:brightness(1.25); }
 .legend-pt { --pt-scale:1; transform:none; cursor:default; flex-shrink:0; }
 
+/* Visual-Only Parking Lot Exterior Zone */
+.parking-svg-text { font-size:34px; font-weight:700; letter-spacing:8px; fill:rgba(203,213,225,0.85); user-select:none; pointer-events:none; }
+.swatch-parking { width:12px; height:16px; border-radius:3px; background:#1e293b; border:1px solid #475569; flex-shrink:0; }
+
 /* Subtle "Start Here" Onboarding Badge on Entrance Markers */
 .leaflet-tooltip.entrance-start-tooltip { background:transparent; border:none; box-shadow:none; padding:0; pointer-events:auto; }
 .leaflet-tooltip.entrance-start-tooltip::before { display:none; }
@@ -1659,6 +1663,8 @@ body.light-mode .pt-room { background: #dbeafe; border-color: #2563eb; box-shado
 body.light-mode .pt-admin { background: #f3e8ff; border-color: #7e22ce; box-shadow: 0 1px 4px rgba(126, 34, 206, 0.25); }
 body.light-mode .pt-entrance { background: #cffafe; border-color: #0891b2; box-shadow: 0 1px 5px rgba(8, 145, 178, 0.3); }
 body.light-mode .pt-entrance svg { stroke: #0e7490; }
+body.light-mode .parking-svg-text { fill: #334155; }
+body.light-mode .swatch-parking { background: #e2e8f0; border-color: #94a3b8; }
 body.light-mode .map-floor-watermark { background: rgba(255, 255, 255, 0.82); color: #1e293b; border-color: rgba(15, 23, 42, 0.14); }
 body.light-mode .entrance-start-pill { background: rgba(255, 255, 255, 0.92); color: #334155; border-color: rgba(15, 23, 42, 0.18); }
 body.light-mode .entrance-start-pill:hover { background: #f8fafc; color: #0f172a; border-color: rgba(15, 23, 42, 0.35); }
