@@ -14,13 +14,22 @@ map.createPane('statusDotsPane').style.zIndex = 440;   // lecturer availability 
 map.createPane('activePathPane').style.zIndex = 450;   // active navigation route polyline
 map.createPane('routePinsPane').style.zIndex = 470;    // Start, End, checkpoint & stair badges on top
 
-function updateMarkerScale() {
-    const zMin = map.getMinZoom();
-    const zCur = map.getZoom();
-    const scale = Number.isFinite(zMin) ? Math.max(0.62, Math.min(1.05, 0.65 + (zCur - zMin) * 0.12)) : 1;
-    map.getContainer().style.setProperty('--pt-scale', scale.toFixed(2));
+function getZoomScale() {
+    const refZoom = (typeof buildingBounds !== 'undefined' && buildingBounds)
+        ? map.getBoundsZoom(buildingBounds, false, [80, 80])
+        : 0;
+    return Math.max(0.15, Math.min(4.0, Math.pow(2, map.getZoom() - refZoom)));
 }
-map.on('zoomend', updateMarkerScale);
+
+function updateMarkerScale() {
+    const scale = getZoomScale();
+    map.getContainer().style.setProperty('--pt-scale', scale.toFixed(3));
+    const corridorWeight = Math.max(0.75, 4 * scale);
+    if (typeof spursLayer !== 'undefined' && spursLayer) spursLayer.setStyle({ weight: corridorWeight });
+    if (typeof corridorsLayer !== 'undefined' && corridorsLayer) corridorsLayer.setStyle({ weight: corridorWeight });
+    if (typeof routeLinesGroup !== 'undefined' && routeLinesGroup) routeLinesGroup.setStyle({ weight: Math.max(1.25, 6 * scale) });
+}
+map.on('zoom zoomend', updateMarkerScale);
 
 // Mount read-only Legend in top-right BEFORE Zoom so Zoom stacks directly below it
 const LegendControl = L.Control.extend({
@@ -66,9 +75,9 @@ function formatRouteMetrics(rawUnits, floorChanges = 0) {
         timeText = '< 1 min';
     } else {
         const mins = Math.max(1, Math.round(totalSec / 60));
-        timeText = `~${mins} ${mins === 1 ? 'min' : 'mins'}`;
+        timeText = `≈${mins} ${mins === 1 ? 'min' : 'mins'}`;
     }
-    return { totalMeters, distText: `~${totalMeters} m`, timeText };
+    return { totalMeters, distText: `≈${totalMeters} m`, timeText };
 }
 
 const $ = id => document.getElementById(id);
@@ -228,9 +237,12 @@ async function loadFloor(floor, { fit = true, force = false } = {}) {
 
 // ─── Theme & Dynamic Map Styles ───
 const isLight = () => document.body.classList.contains('light-mode');
-const corridorStyle = () => isLight()
-    ? { color: '#475569', weight: 4, opacity: 0.85 }
-    : { color: '#94a3b8', weight: 4, opacity: 0.65 };
+const corridorStyle = () => {
+    const weight = Math.max(0.75, 4 * getZoomScale());
+    return isLight()
+        ? { color: '#475569', weight, opacity: 0.85 }
+        : { color: '#94a3b8', weight, opacity: 0.65 };
+};
 
 function applyTheme(theme, redraw = true) {
     const light = theme === 'light';
@@ -418,6 +430,27 @@ function categoryOf(p) {
 const ENTRANCE_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"></path><polyline points="8 16 12 12 8 8"></polyline><line x1="2" y1="12" x2="12" y2="12"></line></svg>';
 const STAIR_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 19 9 19 9 14 14 14 14 9 19 9 19 5"></polyline></svg>';
 
+function entranceLetter(r) {
+    const raw = `${r.room_code || ''} ${r.name || ''}`.trim();
+    const m = raw.match(/\bentrance\s+([a-z0-9]+)/i);
+    if (m) return m[1].toUpperCase();
+    const fallback = labelOf(r).trim().split(/\s+/).pop();
+    return fallback && fallback.length <= 3 ? fallback.toUpperCase() : '';
+}
+
+function makeEntranceIcon(r) {
+    const letter = entranceLetter(r);
+    const badge = letter ? `<span class="entrance-letter-badge" style="position:absolute;left:20px;top:9px;">${esc(letter)}</span>` : '';
+    return L.divIcon({
+        className: 'pt-icon',
+        html: `<div class="pt-entrance-wrap" style="position:relative;width:16px;height:16px;">` +
+              `<div class="pt pt-entrance">${ENTRANCE_ICON_SVG}</div>${badge}</div>`,
+        iconSize: [16, 16],
+        iconAnchor: [8, 8],
+        popupAnchor: [0, -9]
+    });
+}
+
 const ICONS = {
     entrance: L.divIcon({ className: 'pt-icon', html: `<div class="pt pt-entrance">${ENTRANCE_ICON_SVG}</div>`, iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -9] }),
     stair:    L.divIcon({ className: 'pt-icon', html: `<div class="pt pt-stair">${STAIR_ICON_SVG}</div>`,    iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -9] }),
@@ -440,7 +473,7 @@ function attachStartHereTooltip(marker, id) {
         permanent: true,
         interactive: true,
         direction: 'bottom',
-        offset: [0, 14],
+        offset: [0, 20],
         className: 'entrance-start-tooltip'
     });
 }
@@ -469,7 +502,8 @@ function renderPoints(rows) {
         pointsById[r.db_id] = r;
         r.category = categoryOf(r);
         const pane = (r.category === 'entrance' || r.category === 'stair') ? 'landmarksPane' : 'roomsPane';
-        const m = L.marker(r.latlng, { pane, icon: ICONS[r.category], riseOnHover: true, keyboard: false, title: labelOf(r) });
+        const icon = r.category === 'entrance' ? makeEntranceIcon(r) : ICONS[r.category];
+        const m = L.marker(r.latlng, { pane, icon, riseOnHover: true, keyboard: false, title: labelOf(r) });
         r.marker = m;
         m.bindPopup(() => popupHtml(r), { autoPanPaddingTopLeft: [24, 60], autoPanPaddingBottomRight: [24, 24] });
 
@@ -484,9 +518,9 @@ function renderPoints(rows) {
             const sc = statusClass(lp.status);
             const dotIcon = L.divIcon({
                 className: 'pt-status-icon',
-                html: `<div class="pt-status-dot ${sc}"></div>`,
-                iconSize: [9, 9],
-                iconAnchor: [-3, 11]
+                html: `<div class="pt-status-wrap"><div class="pt-status-dot ${sc}"></div></div>`,
+                iconSize: [0, 0],
+                iconAnchor: [0, 0]
             });
             statusDotsLayer.addLayer(L.marker(r.latlng, {
                 pane: 'statusDotsPane',
@@ -517,35 +551,34 @@ function addParkingLandmark(pts) {
 
     const spanX = Math.max(1, maxX - minX);
     const spanY = Math.max(1, maxY - minY);
-    const boxRight = minX - Math.max(spanX * 0.035, 6);
-    const boxLeft = minX - Math.max(spanX * 0.125, 22);
-    const boxBottom = minY - spanY * 0.02;
-    const boxTop = minY + spanY * 0.84;
+    const boxRight = minX - Math.max(spanX * 0.065, 11);
+    const boxLeft = minX - Math.max(spanX * 0.155, 27);
+    const rightBoxLeft = maxX + Math.max(spanX * 0.065, 11);
+    const rightBoxRight = maxX + Math.max(spanX * 0.155, 27);
+    const boxBottom = minY + spanY * 0.05;
+    const boxTop = minY + spanY * 0.95;
 
-    const light = isLight();
     parkingLayer = L.layerGroup();
 
-    const boxBounds = [[boxBottom, boxLeft], [boxTop, boxRight]];
-    L.rectangle(boxBounds, {
-        pane: 'framePane',
-        interactive: false,
-        color: light ? '#cbd5e1' : '#334155',
-        weight: 1,
-        opacity: light ? 0.9 : 0.7,
-        fillColor: light ? '#e2e8f0' : '#1e293b',
-        fillOpacity: light ? 0.88 : 0.75
-    }).addTo(parkingLayer);
+    const makeSideLabel = (label, bounds, arrowDir) => {
+        const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        svgEl.setAttribute('viewBox', '0 0 120 600');
+        svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+        const textX = arrowDir === 'left' ? 78 : 42;
+        const textRot = arrowDir === 'left' ? -90 : 90;
+        const arrowSvg = arrowDir === 'left'
+            ? '<g class="parking-svg-arrow"><line x1="48" y1="300" x2="10" y2="300"/><polyline points="24,286 10,300 24,314"/></g>'
+            : '<g class="parking-svg-arrow"><line x1="72" y1="300" x2="110" y2="300"/><polyline points="96,286 110,300 96,314"/></g>';
+        svgEl.innerHTML = `<text x="${textX}" y="300" transform="rotate(${textRot} ${textX} 300)" text-anchor="middle" dominant-baseline="central" class="parking-svg-text">${label}</text>${arrowSvg}`;
+        L.svgOverlay(svgEl, bounds, {
+            pane: 'landmarksPane',
+            interactive: false
+        }).addTo(parkingLayer);
+    };
 
-    const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    svgEl.setAttribute('viewBox', '0 0 100 600');
-    svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-    svgEl.innerHTML = '<text x="50" y="300" transform="rotate(-90 50 300)" text-anchor="middle" dominant-baseline="central" class="parking-svg-text">PARKING LOT</text>';
-
-    L.svgOverlay(svgEl, boxBounds, {
-        pane: 'landmarksPane',
-        interactive: false
-    }).addTo(parkingLayer);
+    makeSideLabel('LECTURER PARKING LOT', [[boxBottom, boxLeft], [boxTop, boxRight]], 'left');
+    makeSideLabel('AL-FARABI 2 BUILDING', [[boxBottom, rightBoxLeft], [boxTop, rightBoxRight]], 'right');
 
     parkingLayer.addTo(map);
 }
@@ -617,11 +650,6 @@ function drawFrame() {
     const gridStyle = { pane, interactive: false, color: light ? '#cbd5e1' : '#2b3b55', weight: 1, opacity: light ? 0.45 : 0.35 };
     for (let x = Math.ceil(sw.lng / step) * step; x < ne.lng; x += step) L.polyline([[sw.lat, x], [ne.lat, x]], gridStyle).addTo(frameLayer);
     for (let y = Math.ceil(sw.lat / step) * step; y < ne.lat; y += step) L.polyline([[y, sw.lng], [y, ne.lng]], gridStyle).addTo(frameLayer);
-
-    // Dashed inner border
-    const inset = Math.min(ne.lat - sw.lat, ne.lng - sw.lng) * 0.025;
-    L.rectangle([[sw.lat + inset, sw.lng + inset], [ne.lat - inset, ne.lng - inset]],
-        { pane, interactive: false, color: light ? '#94a3b8' : '#5ea0f7', opacity: light ? 0.55 : 0.35, weight: 1, dashArray: '6 6', fill: false }).addTo(frameLayer);
 
     frameLayer.addTo(map);
 }
@@ -703,19 +731,56 @@ function getFloorStairs(floor) {
     return allPoints.filter(p => p.floor === floor && p.latlng && (p.name || '').toLowerCase().includes('stair'));
 }
 
+function getFloorNormBounds(floor) {
+    const pts = allPoints.filter(p => p.floor === floor && p.latlng);
+    if (!pts.length) return null;
+    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+    pts.forEach(p => {
+        const [lat, lng] = p.latlng;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+        if (lng < minLng) minLng = lng;
+        if (lng > maxLng) maxLng = lng;
+    });
+    return {
+        minLat, spanLat: (maxLat - minLat) || 1,
+        minLng, spanLng: (maxLng - minLng) || 1
+    };
+}
+
 function pairStair(stairPt, targetFloor) {
     const norm = (stairPt.name || '').trim().toLowerCase();
     const targetName = STAIR_PAIRS[norm];
     const candidates = getFloorStairs(targetFloor);
+    if (!candidates.length) return null;
+
     if (targetName) {
         const exact = candidates.find(p => (p.name || '').trim().toLowerCase() === targetName);
         if (exact) return exact;
     }
     const numMatch = norm.match(/(\d+)$/);
     if (numMatch) {
-        return candidates.find(p => (p.name || '').trim().toLowerCase().endsWith(numMatch[1])) || null;
+        const byNum = candidates.find(p => (p.name || '').trim().toLowerCase().endsWith(numMatch[1]));
+        if (byNum) return byNum;
     }
-    return null;
+
+    // Spatial fallback when all staircases share the same name (e.g. "Staircase")
+    const srcBox = getFloorNormBounds(stairPt.floor);
+    const dstBox = getFloorNormBounds(targetFloor);
+    if (stairPt.latlng && srcBox && dstBox) {
+        const sx = (stairPt.latlng[1] - srcBox.minLng) / srcBox.spanLng;
+        const sy = (stairPt.latlng[0] - srcBox.minLat) / srcBox.spanLat;
+        let best = null, bd = Infinity;
+        candidates.forEach(c => {
+            if (!c.latlng) return;
+            const cx = (c.latlng[1] - dstBox.minLng) / dstBox.spanLng;
+            const cy = (c.latlng[0] - dstBox.minLat) / dstBox.spanLat;
+            const d = Math.hypot(sx - cx, sy - cy);
+            if (d < bd) { bd = d; best = c; }
+        });
+        if (best) return best;
+    }
+    return candidates[0];
 }
 
 const MAX_INTERMEDIATE_STOPS = 2;
@@ -856,7 +921,7 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
     if (leg.isCrossFloor) {
         $('routeFloorCta').style.display = 'flex';
         if (floor === leg.from.floor) {
-            $('routeStairNote').textContent = `🪜 Use ${labelOf(leg.startStair)} → ${labelOf(leg.endStair)}`;
+            $('routeStairNote').textContent = `🪜 Take the stairs to ${formatFloorName(leg.to.floor)}`;
             $('continueFloorBtn').textContent = `Continue to ${formatFloorName(leg.to.floor)} →`;
             $('continueFloorBtn').onclick = () => continueToFloor(leg.to.floor);
         } else if (floor === leg.to.floor) {
@@ -901,7 +966,7 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
         pane: 'activePathPane',
         interactive: false,
         color: routeColor,
-        weight: 6,
+        weight: Math.max(1.25, 6 * getZoomScale()),
         opacity: 0.95,
         lineCap: 'round',
         lineJoin: 'round',
@@ -927,7 +992,7 @@ function renderActiveRouteLeg(floor, { fitToRoute = true, openStairPopup = false
                 .bindPopup(
                     `<div class="custom-popup">
                         <div class="popup-category">${esc(formatFloorName(leg.from.floor))} → ${esc(formatFloorName(leg.to.floor))}</div>
-                        <div class="popup-name">Use ${esc(labelOf(leg.startStair))} → ${esc(labelOf(leg.endStair))}</div>
+                        <div class="popup-name">Take the stairs to ${esc(formatFloorName(leg.to.floor))}</div>
                         <div class="popup-actions">
                             <button class="popup-btn stair-go" onclick="continueToFloor(${leg.to.floor})">🪜 Continue to ${esc(formatFloorName(leg.to.floor))} →</button>
                         </div>
@@ -1231,7 +1296,7 @@ async function setAuthSession(session, event = '') {
         updateFooterAvatar();
         $('staffEmail').textContent = '';
         $('authBtnText').textContent = 'Staff / Admin Login';
-        $('hintText').textContent = 'Click any point on the map to inspect it or set it as origin/destination.';
+        $('hintText').textContent = 'Lost? Look around for the nearest room and enter its room code as your Start Point.';
         closeDrawer();
         ['editModal', 'dashboardModal', 'lecturerModal', 'changePasswordModal'].forEach(closeModal);
     }
