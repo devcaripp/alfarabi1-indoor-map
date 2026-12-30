@@ -14,11 +14,10 @@ map.createPane('statusDotsPane').style.zIndex = 440;   // lecturer availability 
 map.createPane('activePathPane').style.zIndex = 450;   // active navigation route polyline
 map.createPane('routePinsPane').style.zIndex = 470;    // Start, End, checkpoint & stair badges on top
 
+const REF_MARKER_ZOOM = -0.25;
+
 function getZoomScale() {
-    const refZoom = (typeof buildingBounds !== 'undefined' && buildingBounds)
-        ? map.getBoundsZoom(buildingBounds, false, [80, 80])
-        : 0;
-    return Math.max(0.15, Math.min(4.0, Math.pow(2, map.getZoom() - refZoom)));
+    return Math.max(0.15, Math.min(4.0, Math.pow(2, map.getZoom() - REF_MARKER_ZOOM)));
 }
 
 function updateMarkerScale() {
