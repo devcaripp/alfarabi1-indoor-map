@@ -100,6 +100,10 @@
                 <div class="add-stop-row" id="addStopRow">
                     <button type="button" class="btn-add-stop" id="addStopBtn">+ Add Stop</button>
                 </div>
+                <div class="interactive-hint">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                    <span id="hintText">Lost? Look around for the nearest room and enter its room number as your Starting Point.</span>
+                </div>
                 <div class="planner-actions">
                     <button class="btn-primary" id="findPathBtn">
                         <svg viewBox="0 0 24 24"><polygon points="3 11 22 2 13 21 11 13 3 11"></polygon></svg>
@@ -123,10 +127,6 @@
                     <div class="route-step-actions">
                         <button type="button" class="btn-primary btn-route-step" id="routeStepBtn"></button>
                     </div>
-                </div>
-                <div class="interactive-hint">
-                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-                    <span id="hintText">Lost? Look around for the nearest room and enter its room code as your Start Point.</span>
                 </div>
             </section>
 
@@ -217,7 +217,16 @@
             <h3>Staff / Admin Login</h3>
             <p class="sub">Sign in with your lecturer or admin account.</p>
             <div class="field"><label for="loginEmail">Email</label><input type="email" id="loginEmail" required autocomplete="username"></div>
-            <div class="field"><label for="loginPassword">Password</label><input type="password" id="loginPassword" required autocomplete="current-password"></div>
+            <div class="field">
+                <label for="loginPassword">Password</label>
+                <div class="password-input-wrap">
+                    <input type="password" id="loginPassword" required autocomplete="current-password">
+                    <button type="button" class="btn-toggle-password" id="toggleLoginPassword" aria-label="Show password" title="Show password">
+                        <svg class="icon-eye-open" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                        <svg class="icon-eye-closed" viewBox="0 0 24 24" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                    </button>
+                </div>
+            </div>
             <div class="login-error-alert" id="loginErrorMsg" role="alert" aria-live="assertive"></div>
             <div class="modal-actions">
                 <button type="button" class="btn-ghost" id="loginCancel">Cancel</button>

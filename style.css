@@ -1066,21 +1066,27 @@ body.light-mode select.custom-select optgroup {
 
 /* Interactive Map Hint */
 .interactive-hint {
-    font-size: 11.5px;
-    color: var(--text-muted);
-    line-height: 1.4;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+    line-height: 1.45;
     display: flex;
     align-items: flex-start;
-    gap: 7px;
-    margin-top: 2px;
+    gap: 8px;
+    padding: 9px 11px;
+    margin: 2px 0 10px;
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
 }
 
 .interactive-hint svg {
-    width: 14px;
-    height: 14px;
-    stroke: var(--text-accent);
+    width: 16px;
+    height: 16px;
+    stroke: #fbbf24;
     fill: none;
-    stroke-width: 2;
+    stroke-width: 2.2;
     flex-shrink: 0;
     margin-top: 1px;
 }
@@ -1402,6 +1408,11 @@ body.is-lecturer .admin-badge { background:rgba(46,213,115,.16); color:var(--rou
 .field label { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); }
 .field input { background:var(--bg-input); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:10px 12px; color:var(--text-primary); font-size:13.5px; outline:none; transition:all .2s; }
 .field input:focus { border-color:var(--corridor); box-shadow:0 0 0 3px rgba(111,97,232,.25); }
+.password-input-wrap { position:relative; display:flex; align-items:center; }
+.password-input-wrap input { width:100%; padding-right:40px; }
+.btn-toggle-password { position:absolute; right:8px; top:50%; transform:translateY(-50%); background:transparent; border:none; color:var(--text-muted); width:28px; height:28px; padding:0; border-radius:6px; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:color .15s ease, background-color .15s ease; }
+.btn-toggle-password:hover { color:var(--text-primary); background:rgba(148,163,184,.14); }
+.btn-toggle-password svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
 .modal-actions { display:flex; gap:10px; margin-top:6px; }
 .login-error-alert { display:none; padding:10px 12px; margin-bottom:10px; border-radius:var(--radius-md); background:rgba(239,68,68,.16); border:1px solid rgba(239,68,68,.55); color:#fca5a5; font-size:12.5px; font-weight:600; line-height:1.35; }
 .login-error-alert.is-visible { display:block; animation:slideDown .2s ease; }
@@ -1481,7 +1492,7 @@ body.is-lecturer .admin-badge { background:rgba(46,213,115,.16); color:var(--rou
 /* Subtle "Start Here" Onboarding Badge on Entrance Markers */
 .leaflet-tooltip.entrance-start-tooltip { background:transparent; border:none; box-shadow:none; padding:0; pointer-events:auto; }
 .leaflet-tooltip.entrance-start-tooltip::before { display:none; }
-.entrance-start-pill { display:inline-block; padding:3px 8px; border-radius:999px; border:1px solid rgba(255,255,255,.2); background:rgba(15,23,42,.88); color:#e2e8f0; font-family:inherit; font-size:11px; font-weight:600; line-height:1.25; white-space:nowrap; cursor:pointer; transition:background-color .15s ease, border-color .15s ease, color .15s ease; }
+.entrance-start-pill { display:inline-block; margin-top:calc(18px * var(--pt-scale, 1)); padding:3px 8px; border-radius:999px; border:1px solid rgba(255,255,255,.2); background:rgba(15,23,42,.88); color:#e2e8f0; font-family:inherit; font-size:11px; font-weight:600; line-height:1.25; white-space:nowrap; cursor:pointer; transform:scale(var(--pt-scale, 1)); transform-origin:top center; transition:background-color .15s ease, border-color .15s ease, color .15s ease; }
 .entrance-start-pill:hover { background:rgba(30,41,59,.96); border-color:rgba(255,255,255,.4); color:#ffffff; }
 
 /* Live Lecturer Status Indicator on Marker & Popup */
@@ -1678,6 +1689,8 @@ body.light-mode .entrance-start-pill:hover { background: #f8fafc; color: #0f172a
 body.light-mode .popup-lec { background: #f8fafc; }
 body.light-mode .lec-badge.status-available { color: #047857; }
 body.light-mode .lec-badge.status-busy { color: #b45309; }
+body.light-mode .interactive-hint { background: #fffbeb; border-color: #fcd34d; color: #78350f; box-shadow: 0 2px 6px rgba(217, 119, 6, 0.1); }
+body.light-mode .interactive-hint svg { stroke: #d97706; }
 body.light-mode .lec-badge.status-unavailable { color: #b91c1c; }
 body.light-mode .dash-kpi, body.light-mode .dash-pill, body.light-mode .lec-manage-row, body.light-mode .lec-add-form { background: #ffffff; }
 body.light-mode .dash-kpi.resolved .val { color: #059669; }

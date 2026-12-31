@@ -472,7 +472,7 @@ function attachStartHereTooltip(marker, id) {
         permanent: true,
         interactive: true,
         direction: 'bottom',
-        offset: [0, 20],
+        offset: [0, 0],
         className: 'entrance-start-tooltip'
     });
 }
@@ -1295,7 +1295,7 @@ async function setAuthSession(session, event = '') {
         updateFooterAvatar();
         $('staffEmail').textContent = '';
         $('authBtnText').textContent = 'Staff / Admin Login';
-        $('hintText').textContent = 'Lost? Look around for the nearest room and enter its room code as your Start Point.';
+        $('hintText').textContent = 'Lost? Look around for the nearest room and enter its room number as your Starting Point.';
         closeDrawer();
         ['editModal', 'dashboardModal', 'lecturerModal', 'changePasswordModal'].forEach(closeModal);
     }
@@ -1307,9 +1307,29 @@ async function setAuthSession(session, event = '') {
 const openModal = id => $(id).classList.add('open');
 const closeModal = id => {
     $(id).classList.remove('open');
-    if (id === 'loginModal') showLoginError('');
+    if (id === 'loginModal') {
+        showLoginError('');
+        setLoginPasswordVisible(false);
+    }
     if (id === 'changePasswordModal') resetChangePasswordForm();
 };
+
+function setLoginPasswordVisible(visible) {
+    const input = $('loginPassword');
+    const btn = $('toggleLoginPassword');
+    if (!input || !btn) return;
+    input.type = visible ? 'text' : 'password';
+    btn.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+    btn.title = visible ? 'Hide password' : 'Show password';
+    const openIcon = btn.querySelector('.icon-eye-open');
+    const closedIcon = btn.querySelector('.icon-eye-closed');
+    if (openIcon) openIcon.style.display = visible ? 'none' : '';
+    if (closedIcon) closedIcon.style.display = visible ? '' : 'none';
+}
+
+$('toggleLoginPassword')?.addEventListener('click', () => {
+    setLoginPasswordVisible($('loginPassword').type === 'password');
+});
 
 function showLoginError(msg = '') {
     const el = $('loginErrorMsg');
